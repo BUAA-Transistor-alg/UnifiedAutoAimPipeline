@@ -75,6 +75,7 @@ ExtraInputInfo CameraInputMode::stateToExtraInfo(const tcs::RobotController::Sta
     info.single.imu_euler_roll  = st.strict.imu_euler_roll;
     info.single.yaw_pos         = st.strict.yaw_pos;
     info.single.pitch_angle     = st.strict.pitch_angle;
+    info.single.infantry2       = st.strict.infantry2;
     info.chassis_yaw   = st.strict.chassis_yaw;
     info.chassis_pitch = st.strict.chassis_pitch;
     info.chassis_roll  = st.strict.chassis_roll;

@@ -45,7 +45,8 @@ bool NewtonPredictedBallisticSolver::validInput(
         geometry.chassis_position.allFinite() && geometry.chassis_velocity.allFinite() &&
         geometry.chassis_rotation.allFinite() &&
         geometry.yaw_position.allFinite() && geometry.pitch_position.allFinite() &&
-        geometry.muzzle_offset.allFinite() && positiveFinite(geometry.bullet_velocity) &&
+        geometry.muzzle_offset.allFinite() && geometry.head_direction.allFinite() &&
+        std::abs(geometry.head_direction.norm()-1.0) < 1e-5 && positiveFinite(geometry.bullet_velocity) &&
         std::isfinite(geometry.current_yaw) && std::isfinite(geometry.current_pitch) &&
         std::isfinite(geometry.pitch_min) && std::isfinite(geometry.pitch_max) &&
         geometry.pitch_min <= geometry.pitch_max && std::isfinite(geometry.stop_z) &&
@@ -109,11 +110,16 @@ bool NewtonPredictedBallisticSolver::makeInitialGuess(
         const Eigen::Vector3d direction = geometry.chassis_rotation.transpose() *
             (displacement - 0.5 * integrator_.acceleration(Eigen::Vector3d::Zero()) * q[2] * q[2]);
         if (!direction.allFinite() || direction.norm() < 1e-9) return false;
-        const double yaw = std::atan2(-direction.x(), direction.y());
+        const auto& head = geometry.head_direction;
+        const double pitch_radius = std::hypot(head.y(), head.z());
+        if (pitch_radius < 1e-9) return false;
+        const double pitch = std::asin(std::clamp(direction.normalized().z()/pitch_radius, -1.0, 1.0)) -
+                             std::atan2(head.z(), head.y());
+        q[1] = std::clamp(pitch, geometry.pitch_min, geometry.pitch_max);
+        const double forward_y = std::cos(q[1])*head.y() - std::sin(q[1])*head.z();
+        const double yaw = std::atan2(direction.y(), direction.x()) - std::atan2(forward_y, head.x());
         // 内部保持当前 yaw 附近的连续分支；最终打包时才归一化。
         q[0] = geometry.current_yaw + std::remainder(yaw - geometry.current_yaw, 2.0 * kPi);
-        q[1] = std::clamp(std::atan2(direction.z(), std::hypot(direction.x(), direction.y())),
-                          geometry.pitch_min, geometry.pitch_max);
         q[2] = std::clamp(displacement.norm() / geometry.bullet_velocity,
                           options_.min_flight_time, options_.max_flight_time);
     }

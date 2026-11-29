@@ -15,6 +15,7 @@
 //   - YawMode::SINGLE（单 yaw，旧）：
 //        root -> world -> chassis -> yaw -> pitch -> head -> (imu, camera, muzzle)
 //        yaw 节点（setYaw）即云台 yaw 关节（相对底盘单关节）；
+//        Infantry2 标定后，head 相对 pitch 的旋转为 A；yaw/pitch 使用编码器角。
 //   - YawMode::BIG_SMALL（大/小双 yaw，新）：
 //        root -> world -> chassis -> yaw_big -> yaw_small -> pitch -> head -> (imu, camera, muzzle)
 //        yaw_big（setYawBig）：大 yaw 关节（相对底盘）；
@@ -51,6 +52,9 @@ public:
 
     // pitch 关节（绕 x 轴），两构型通用
     void setPitch(float pitch);
+    // 单 yaw 构型中，形变旋转位于 pitch 与实际 head 之间。
+    void setHeadDeformation(const cv::Matx33f& rotation);
+    void resetHeadDeformation();
 
     // 小 yaw 轴相对大 yaw 轴的偏移（**大 yaw 系**，米；来自配置
     // common.big_small_yaw.big_small.tf.small_yaw_offset_*）。
@@ -74,6 +78,7 @@ public:
         float yawBig   = std::numeric_limits<float>::quiet_NaN();  // BIG_SMALL 专用
         float yawSmall = std::numeric_limits<float>::quiet_NaN();  // BIG_SMALL 专用
         float pitch    = 0.0f;
+        cv::Vec3f headEuler = cv::Vec3f(0.0f, 0.0f, 0.0f);
         bool  locked   = false;
         YawMode mode   = YawMode::SINGLE;   // 保存时的构型（restoreState 会校验）
     };

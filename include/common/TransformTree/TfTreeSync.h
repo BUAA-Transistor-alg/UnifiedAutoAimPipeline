@@ -28,6 +28,7 @@ inline void applyExtraInputInfoToTree(RobotTfTree& tree, const ExtraInputInfo& i
                             (float)info.chassis_z);
     tree.setChassisEuler((float)info.chassis_yaw, (float)info.chassis_pitch,
                          (float)info.chassis_roll);
+    tree.resetHeadDeformation();
     if (mode == YawMode::SINGLE) {
         if (!info.single.valid()) {
             throw std::runtime_error(
@@ -37,6 +38,24 @@ inline void applyExtraInputInfoToTree(RobotTfTree& tree, const ExtraInputInfo& i
         }
         tree.setYaw((float)info.single.yaw_pos);
         tree.setPitch((float)info.single.pitch_angle);
+#if IS_INFANTRY_2
+        if (info.single.infantry2) {
+            const auto& pose = *info.single.infantry2;
+            for (double value : pose.encoder_chassis_euler) {
+                if (!std::isfinite(value)) throw std::invalid_argument("Infantry2 编码器底盘姿态必须为有限数值");
+            }
+            if (!std::isfinite(pose.encoder_yaw) || !std::isfinite(pose.encoder_pitch))
+                throw std::invalid_argument("Infantry2 编码器关节角必须为有限数值");
+            tree.setChassisEuler(pose.encoder_chassis_euler[0], pose.encoder_chassis_euler[1],
+                                 pose.encoder_chassis_euler[2]);
+            tree.setYaw(pose.encoder_yaw);
+            tree.setPitch(pose.encoder_pitch);
+            cv::Matx33f deformation;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) deformation(i,j) = pose.deformation[i][j];
+            tree.setHeadDeformation(deformation);
+        }
+#endif
     } else {
         if (!info.big_small.valid()) {
             throw std::runtime_error(

@@ -182,6 +182,10 @@ void validate(const d::InputData& data) {
     finite(data.imu_euler_yaw_rad);
     finite(data.imu_euler_pitch_rad);
     finite(data.imu_euler_roll_rad);
+    if (data.infantry2_deformation) {
+        for (const auto& row : *data.infantry2_deformation)
+            for (double value : row) finite(value);
+    }
     if (data.mcu.has_value() != data.context.stamp.mcu_sample_id.has_value())
         throw std::invalid_argument("Log: 输入 MCU 数据和样本编号必须同时提供");
     if (data.mcu) {
@@ -341,6 +345,7 @@ Json serialize(const d::InputData& data) {
     object["imu_euler_yaw_rad"] = data.imu_euler_yaw_rad;
     object["imu_euler_pitch_rad"] = data.imu_euler_pitch_rad;
     object["imu_euler_roll_rad"] = data.imu_euler_roll_rad;
+    if (data.infantry2_deformation) object["A"] = *data.infantry2_deformation;
     putOptional(object, "state_sampled_at_ns", data.state_sampled_at);
     if (data.mcu) object["mcu"] = mcuJson(*data.mcu);
     if (data.imu) object["imu"] = imuJson(*data.imu);
@@ -726,6 +731,7 @@ diagnostics::DiagnosticStamp Log::recordInputData(diagnostics::TimePoint frame_t
     data.imu_euler_yaw_rad = extra_info.single.imu_euler_yaw;
     data.imu_euler_pitch_rad = extra_info.single.imu_euler_pitch;
     data.imu_euler_roll_rad = extra_info.single.imu_euler_roll;
+    if (extra_info.single.infantry2) data.infantry2_deformation = extra_info.single.infantry2->deformation;
     data.state_sampled_at = extra_info.diagnostic_state_sampled_at;
     data.mcu = extra_info.diagnostic_mcu_sample;
     data.imu = extra_info.diagnostic_imu_sample;

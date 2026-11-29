@@ -11,6 +11,7 @@
 #include <vector>
 #include "tcs/communication/McuDiagnostics.h"
 #include "tcs/communication/ImuDiagnostics.h"
+#include "tcs/communication/Infantry2Kinematics.h"
 
 struct ExtraInputInfo;
 struct PipelineResult;
@@ -83,6 +84,7 @@ struct InputData {
     double imu_euler_yaw_rad;
     double imu_euler_pitch_rad;
     double imu_euler_roll_rad;
+    std::optional<tcs::Infantry2Kinematics::Matrix> infantry2_deformation;
     /// 从相机延迟队列选中的状态采样时间及同次采样保存的 MCU/IMU 接收数据。
     std::optional<TimePoint> state_sampled_at;
     std::optional<tcs::McuReceiveSample> mcu;

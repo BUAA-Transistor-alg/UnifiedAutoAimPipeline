@@ -212,6 +212,7 @@ RobotTfTree::State RobotTfTree::saveState() const {
     if (auto pitch = manager_.getNode(PITCH)) {
         s.pitch = pitch->getEuler()[1];  // pitch 节点欧拉角为 (0, pitch, 0)
     }
+    s.headEuler = manager_.getNode(HEAD)->getEuler();
     s.locked = manager_.isLocked();
     return s;
 }
@@ -231,9 +232,29 @@ void RobotTfTree::restoreState(const State& s) {
         setYawSmall(s.yawSmall);
     }
     setPitch(s.pitch);
+    if (yaw_mode_ == YawMode::SINGLE) {
+        const cv::Mat rotation = CoordinateTransform::eulerToRotationMatrix(s.headEuler);
+        setHeadDeformation(cv::Matx33f(rotation));
+    } else {
+        resetHeadDeformation();
+    }
     if (s.locked) {
         lockAndComputeCache();
     }
+}
+
+void RobotTfTree::setHeadDeformation(const cv::Matx33f& rotation) {
+    requireMode(YawMode::SINGLE, "setHeadDeformation");
+    for (float value : rotation.val) checkFiniteOrThrow(value, "head 形变旋转");
+    if (cv::norm(rotation.t()*rotation-cv::Matx33f::eye()) > 1e-4 ||
+        std::abs(cv::determinant(rotation)-1.0) > 1e-4) {
+        throw std::invalid_argument("RobotTfTree: head 形变矩阵必须是正交旋转矩阵");
+    }
+    manager_.setEuler(HEAD, CoordinateTransform::rotationMatrixToEuler(cv::Mat(rotation)));
+}
+
+void RobotTfTree::resetHeadDeformation() {
+    manager_.setEuler(HEAD, 0.0f, 0.0f, 0.0f);
 }
 
 TransformTreeManager& RobotTfTree::manager() {

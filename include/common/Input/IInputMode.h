@@ -12,6 +12,7 @@
 #include "common/RobotConfig.h"   // YawMode
 #include "tcs/communication/McuDiagnostics.h"
 #include "tcs/communication/ImuDiagnostics.h"
+#include "tcs/communication/Infantry2Kinematics.h"
 
 /**
  * @brief 与一帧图像绑定的额外信息（**按 yaw 构型分两包** + 共用底盘位姿）。
@@ -47,13 +48,14 @@ struct ExtraInputInfo {
 
     // ── 单 yaw 构型包（chassis -> yaw -> pitch -> head）──
     // 语义与 tcs::RobotController::StrictPose 一致（角度 wrap 到 (-π, π]，
-    // 缺失数据以 0 参与），保证 R_imu = R_chassis·Rz(yaw_pos)·Rx(pitch_angle) 恒成立。
+    // 缺失数据以 0 参与）。融合运动链满足 R_imu = R_chassis·Rz(yaw_pos)·Rx(pitch_angle)。
     struct SingleYawPose {
         double yaw_pos         = kNaN;   // yaw 关节角（相对底盘，wrap 后）
         double pitch_angle     = kNaN;   // pitch 关节角
         double imu_euler_yaw   = kNaN;   // IMU 原始欧拉角（IMU 装在头上）
         double imu_euler_pitch = kNaN;
         double imu_euler_roll  = kNaN;
+        std::optional<tcs::Infantry2Kinematics> infantry2;
 
         bool valid() const {
             return std::isfinite(yaw_pos) && std::isfinite(pitch_angle) &&
@@ -109,6 +111,14 @@ struct ExtraInputInfo {
         }
     }
 };
+
+// 关节解算结果转换到控制器世界参考；MPC 随后转换到原有融合角坐标。
+inline double singleYawWorldReferenceOffset(const ExtraInputInfo::SingleYawPose& pose) {
+#if IS_INFANTRY_2
+    if (pose.infantry2) return pose.imu_euler_yaw - pose.infantry2->encoder_yaw;
+#endif
+    return pose.imu_euler_yaw - pose.yaw_pos;
+}
 
 /**
  * @brief 输入源抽象接口。

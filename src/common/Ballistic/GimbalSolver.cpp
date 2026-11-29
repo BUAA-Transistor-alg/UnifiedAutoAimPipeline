@@ -41,6 +41,7 @@ GimbalSolver::LaunchGeometry GimbalSolver::captureLaunchGeometry(float yawBig) c
         geometry.yaw_position[i] = ctx.yawPos[i];
         geometry.pitch_position[i] = ctx.pitchPos[i];
         geometry.muzzle_offset[i] = ctx.u[i];
+        geometry.head_direction[i] = ctx.headDirection[i];
         for (int j = 0; j < 3; ++j) {
             geometry.chassis_rotation(i, j) = ctx.Rc.at<float>(i, j);
         }
@@ -81,7 +82,7 @@ GimbalSolver::LaunchState GimbalSolver::evaluateLaunchState(const LaunchGeometry
     // pitchPos 随 yaw 转动，但不随 pitch 转动；pitch 导数只作用于枪口偏移。
     const Eigen::Matrix3d& Rc = geometry.chassis_rotation;
     const Eigen::Vector3d muzzle_in_yaw = geometry.pitch_position + Rx * geometry.muzzle_offset;
-    const Eigen::Vector3d direction_in_yaw = Rx * Eigen::Vector3d::UnitY();
+    const Eigen::Vector3d direction_in_yaw = Rx * geometry.head_direction;
     LaunchState state;
     state.position = geometry.chassis_position + Rc * (geometry.yaw_position + Rz * muzzle_in_yaw);
     state.velocity = geometry.bullet_velocity * Rc * Rz * direction_in_yaw +
@@ -89,7 +90,7 @@ GimbalSolver::LaunchState GimbalSolver::evaluateLaunchState(const LaunchGeometry
     state.position_jacobian.col(0) = Rc * dRz * muzzle_in_yaw;
     state.position_jacobian.col(1) = Rc * Rz * dRx * geometry.muzzle_offset;
     state.velocity_jacobian.col(0) = geometry.bullet_velocity * Rc * dRz * direction_in_yaw;
-    state.velocity_jacobian.col(1) = geometry.bullet_velocity * Rc * Rz * dRx * Eigen::Vector3d::UnitY();
+    state.velocity_jacobian.col(1) = geometry.bullet_velocity * Rc * Rz * dRx * geometry.head_direction;
     return state;
 }
 
@@ -202,13 +203,15 @@ bool GimbalSolver::computeYawToAimTargetImpl(const EvalContext& ctx,
 
     const float cp = std::cos(pitch), sp = std::sin(pitch);
 
-    // muzzle 原点在 pitch 系中的位置 u = headPos + muzzlePos；
-    // 在 yaw 系中的位置 v = pitchPos + Rx(pitch)*u（pitch = 0 时退化为 pitchPos+headPos+muzzlePos）。
+    // u 已包含 head 形变对 muzzle 偏置的旋转。
     const cv::Vec3f u = ctx.u;
     const cv::Vec3f pitchPos = ctx.pitchPos;
     const float vx = pitchPos[0] + u[0];
     const float vy = pitchPos[1] + u[1] * cp - u[2] * sp;
     const float vz = pitchPos[2] + u[1] * sp + u[2] * cp;
+    const float dx0 = ctx.headDirection[0];
+    const float dy0 = cp*ctx.headDirection[1] - sp*ctx.headDirection[2];
+    const float dz0 = sp*ctx.headDirection[1] + cp*ctx.headDirection[2];
 
     // chassis 坐标系 -> world 坐标系的旋转（Rc = Rz(yaw_c) * Rx(pitch_c) * Ry(roll_c)）
     const cv::Mat Rc = ctx.Rc;
@@ -219,20 +222,8 @@ bool GimbalSolver::computeYawToAimTargetImpl(const EvalContext& ctx,
     const float r22 = Rc.at<float>(1, 1);
     const float r23 = Rc.at<float>(1, 2);
 
-    // 在给定 pitch（且 yaw/pitch/head/muzzle 各节点 roll 均为 0）时：
-    //   muzzle +y 方向在 world 系的 xy 投影：
-    //     D_xy(yaw) = (Rc * Rz(yaw) * [0, cp, sp]).xy
-    //               = cp*Rc2*[-sin(yaw), cos(yaw)] + sp*[r13, r23]
-    //   muzzle 原点相对 K（**有效 yaw 旋转中心**在 world xy 的投影）的 xy 偏移：
-    //     m_xy(yaw) = Rc2*Rz2(yaw)*[vx, vy] + vz*[r13, r23]
-    // 条件：cross(target_xy - K - m_xy, D_xy) = 0 且 dot(...) >= 0（射线向前经过目标）。
-    // 展开 cross 后仍为 A''*sin(yaw) + B''*cos(yaw) = r'' 的标准形式：
-    //   记 W = target_xy - K - vz*[r13, r23]，则
-    //     A'' = cp*(Wy*r11 - Wx*r21) + sp*(vx*D + vy*C)
-    //     B'' = cp*(Wx*r22 - Wy*r12) + sp*(vy*D - vx*C)
-    //     r'' = cp*det(Rc2)*vx - sp*(Wx*r23 - Wy*r13)
-    //   其中 C = r23*r11 - r13*r21，D = r13*r22 - r23*r12，det(Rc2) = r11*r22 - r12*r21。
-    // （pitch = 0 时 sp = 0，v = pitchPos+headPos+muzzlePos，退化为原公式。）
+    // 射线方向为 Rc·Rz(yaw)·Rx(pitch)·A·[0,1,0]。
+    // 展开水平共线条件，仍可写成 Ap·sin(yaw)+Bp·cos(yaw)=r。
     cv::Mat yawPosMat = (cv::Mat_<float>(3, 1) << yawPos[0], yawPos[1], yawPos[2]);
     cv::Mat yawPosWorld = Rc * yawPosMat;
     const float kx = chassisPos[0] + yawPosWorld.at<float>(0, 0);
@@ -248,9 +239,9 @@ bool GimbalSolver::computeYawToAimTargetImpl(const EvalContext& ctx,
     const float D   = r13 * r22 - r23 * r12;
     const float det = r11 * r22 - r12 * r21;
 
-    const float Ap = cp * A1 + sp * (vx * D + vy * C);   // p
-    const float Bp = cp * B1 + sp * (vy * D - vx * C);   // q
-    const float r  = cp * det * vx - sp * C0;            // 右端项
+    const float Ap = dy0*A1 + dx0*B1 + dz0*(vx*D + vy*C);
+    const float Bp = dy0*B1 - dx0*A1 + dz0*(vy*D - vx*C);
+    const float r = det*(vx*dy0 - vy*dx0) - dz0*C0;
 
     const float R2 = Ap * Ap + Bp * Bp;
     if (R2 < 1e-12f) {
@@ -285,9 +276,8 @@ bool GimbalSolver::computeYawToAimTargetImpl(const EvalContext& ctx,
         const float sy = std::sin(yaw);
         const float cy = std::cos(yaw);
 
-        // D_xy = cp*Rc2*[-sy, cy] + sp*[r13, r23]
-        const float dx = cp * (-r11 * sy + r12 * cy) + sp * r13;
-        const float dy = cp * (-r21 * sy + r22 * cy) + sp * r23;
+        const float dx = r11*(dx0*cy-dy0*sy) + r12*(dx0*sy+dy0*cy) + dz0*r13;
+        const float dy = r21*(dx0*cy-dy0*sy) + r22*(dx0*sy+dy0*cy) + dz0*r23;
         const float d2 = dx * dx + dy * dy;
         if (d2 < 1e-12f) {
             continue;  // 射线在 xy 平面的投影退化为一个点，无法瞄准
@@ -339,8 +329,10 @@ GimbalSolver::EvalContext GimbalSolver::buildContext() const {
     ctx.yawPos = effectiveYawPos();
     ctx.totalYaw = currentTotalYaw();
     if (auto n = mgr.getNode(RobotTfTree::PITCH))  ctx.pitchPos = n->getPosition();
-    if (auto n = mgr.getNode(RobotTfTree::HEAD))   ctx.u += n->getPosition();
-    if (auto n = mgr.getNode(RobotTfTree::MUZZLE)) ctx.u += n->getPosition();
+    const auto head = mgr.getNode(RobotTfTree::HEAD);
+    const cv::Matx33f deformation(CoordinateTransform::eulerToRotationMatrix(head->getEuler()));
+    ctx.u = head->getPosition() + deformation*mgr.getNode(RobotTfTree::MUZZLE)->getPosition();
+    ctx.headDirection = deformation*cv::Vec3f(0.0f, 1.0f, 0.0f);
     ctx.stopZ = stop_z_;
     return ctx;
 }
@@ -360,8 +352,10 @@ GimbalSolver::EvalContext GimbalSolver::buildContext(float yawBig) const {
     // 回退用“当前总角” = 该时刻的大 yaw 关节角 + 树中当前小 yaw 关节角
     ctx.totalYaw = yawBig + (tree_->yawSmall());
     if (auto n = mgr.getNode(RobotTfTree::PITCH))  ctx.pitchPos = n->getPosition();
-    if (auto n = mgr.getNode(RobotTfTree::HEAD))   ctx.u += n->getPosition();
-    if (auto n = mgr.getNode(RobotTfTree::MUZZLE)) ctx.u += n->getPosition();
+    const auto head = mgr.getNode(RobotTfTree::HEAD);
+    const cv::Matx33f deformation(CoordinateTransform::eulerToRotationMatrix(head->getEuler()));
+    ctx.u = head->getPosition() + deformation*mgr.getNode(RobotTfTree::MUZZLE)->getPosition();
+    ctx.headDirection = deformation*cv::Vec3f(0.0f, 1.0f, 0.0f);
     ctx.stopZ = stop_z_;
     return ctx;
 }
@@ -371,7 +365,7 @@ BallisticSolver::NearestResult GimbalSolver::evaluateDistance(const EvalContext&
                                                               float yaw, float pitch,
                                                               double bulletVelocity) const {
     // 解析求 muzzle 原点与 +y 指向在 world 系的位置（不修改内部树 → 可被线程池并行调用）：
-    //   muzzle 原点在 yaw 系 = pitchPos + Rx(pitch)·u（u = headPos + muzzlePos），
+    //   muzzle 原点在 yaw 系 = pitchPos + Rx(pitch)·u（u 已包含 A），
     //   再经 Rz(yaw) 与 chassis 旋转 Rc 到 world。
     const float cp = std::cos(pitch), sp = std::sin(pitch);
     const float sy = std::sin(yaw), cy = std::cos(yaw);
@@ -386,8 +380,10 @@ BallisticSolver::NearestResult GimbalSolver::evaluateDistance(const EvalContext&
                            ctx.chassisPos[1] + m.at<float>(1, 0),
                            ctx.chassisPos[2] + m.at<float>(2, 0));
 
-    // muzzle +y 方向（world）：D = Rc·Rz(yaw)·Rx(pitch)·[0,1,0] = Rc·[-sin(yaw)cos(pitch), cos(yaw)cos(pitch), sin(pitch)]
-    cv::Mat d = ctx.Rc * (cv::Mat_<float>(3, 1) << -sy * cp, cy * cp, sp);
+    const float dx0 = ctx.headDirection[0];
+    const float dy0 = cp*ctx.headDirection[1] - sp*ctx.headDirection[2];
+    const float dz0 = sp*ctx.headDirection[1] + cp*ctx.headDirection[2];
+    cv::Mat d = ctx.Rc * (cv::Mat_<float>(3, 1) << dx0*cy-dy0*sy, dx0*sy+dy0*cy, dz0);
     const cv::Vec3f dir(d.at<float>(0, 0), d.at<float>(1, 0), d.at<float>(2, 0));
     const double len = cv::norm(dir);
     if (len < 1e-9) {
@@ -618,10 +614,7 @@ GimbalSolver::AimResult GimbalSolver::solveAim(const cv::Vec3f& targetWorld) con
 }
 
 cv::Vec3f GimbalSolver::muzzleWorldOrigin() const {
-    // 与 evaluateDistance 的 muzzle 解析一致，但使用内部树当前的 yaw/pitch 关节角
-    // （大小 yaw 构型：yaw = θ_big + θ_small，旋转中心 = 有效 yaw 旋转中心）；
-    // 注：pitch 取 pitchNode->getEuler()[0]（= 0）的既有约定保持不变，此处只做“当前
-    // 枪口原点的粗估”，用于预测初值/目标选择，两种构型行为一致。
+    // 与 evaluateDistance 使用相同的形变、关节角及旋转中心。
     const TransformTreeManager& mgr = tree_->manager();
     auto chassisNode = mgr.getNode(RobotTfTree::CHASSIS);
     auto pitchNode   = mgr.getNode(RobotTfTree::PITCH);
@@ -635,13 +628,13 @@ cv::Vec3f GimbalSolver::muzzleWorldOrigin() const {
     const cv::Mat   Rc         = CoordinateTransform::eulerToRotationMatrix(chassisNode->getEuler());
     const cv::Vec3f yawPos     = effectiveYawPos();
     const float     yaw        = currentTotalYaw();
-    const float     pitch      = pitchNode->getEuler()[0];
+    const float     pitch      = pitchNode->getEuler()[1];
 
     const float cp = std::cos(pitch), sp = std::sin(pitch);
     const float sy = std::sin(yaw),   cy = std::cos(yaw);
 
-    // muzzle 原点在 yaw 系 = pitchPos + Rx(pitch)·u（u = headPos + muzzlePos）
-    const cv::Vec3f u = headNode->getPosition() + muzzleNode->getPosition();
+    const cv::Matx33f deformation(CoordinateTransform::eulerToRotationMatrix(headNode->getEuler()));
+    const cv::Vec3f u = headNode->getPosition() + deformation*muzzleNode->getPosition();
     const float vx = pitchNode->getPosition()[0] + u[0];
     const float vy = pitchNode->getPosition()[1] + u[1] * cp - u[2] * sp;
     const float vz = pitchNode->getPosition()[2] + u[1] * sp + u[2] * cp;

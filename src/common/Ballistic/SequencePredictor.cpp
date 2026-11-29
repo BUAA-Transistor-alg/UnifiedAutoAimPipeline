@@ -223,6 +223,7 @@ SequencePredictor::snapshotFromSingle(const tcs::RobotController::State& st,
     in.big_small = false;
     in.info.single.yaw_pos         = st.strict.yaw_pos;
     in.info.single.pitch_angle     = st.strict.pitch_angle;
+    in.info.single.infantry2       = st.strict.infantry2;
     in.info.single.imu_euler_yaw   = st.strict.imu_euler_yaw;
     in.info.single.imu_euler_pitch = st.strict.imu_euler_pitch;
     in.info.single.imu_euler_roll  = st.strict.imu_euler_roll;
@@ -231,8 +232,7 @@ SequencePredictor::snapshotFromSingle(const tcs::RobotController::State& st,
     in.info.chassis_roll  = st.strict.chassis_roll;
     in.bullet_velocity     = bullet_velocity;
     in.auto_aim_switch     = (st.mcu.auto_aim_switch == 1);
-    // 使用 strict 姿态中的世界 yaw 与关节 yaw 之差生成参考修正量。
-    in.chassis_yaw_correction = st.strict.imu_euler_yaw - st.strict.yaw_pos;
+    in.chassis_yaw_correction = singleYawWorldReferenceOffset(in.info.single);
     return in;
 }
 

@@ -125,6 +125,9 @@ void drawGimbalYAxisOverlays(cv::Mat& img, const SequencePredictor::Result& seq,
             req_tree.setYaw(item.gimbal_yaw);
         }
         req_tree.setPitch(item.gimbal_pitch);
+          if (!req_tree.isBigSmallYaw()) {
+              req_tree.setHeadDeformation(cv::Matx33f(CoordinateTransform::eulerToRotationMatrix(st.headEuler)));
+          }
     }
     req_tree.lockAndComputeCache();
     const cv::Vec3f req_world = req_tree.transformPoint(RobotTfTree::CAMERA, RobotTfTree::WORLD,

@@ -197,6 +197,27 @@ target_compile_definitions(diagnostic_log_test PRIVATE IS_INFANTRY_2=$<BOOL:${IS
 add_executable(control_stamp_test EXCLUDE_FROM_ALL test/control_stamp_test.cpp)
 target_link_libraries(control_stamp_test PRIVATE tcs::robot_comm_c Threads::Threads)
 
+# 用真实帧姿态与视觉目标验证编码器底盘、含 A 的 TF 及控制坐标转换。
+add_executable(infantry2_tf_replay_test EXCLUDE_FROM_ALL
+    test/infantry2_tf_replay_test.cpp
+    src/common/PathResolver.cpp
+    src/common/RobotConfig.cpp
+    src/common/TaskPool.cpp
+    src/common/SelfMotionState.cpp
+    src/common/TransformTree/CoordinateTransform.cpp
+    src/common/TransformTree/TransformNode.cpp
+    src/common/TransformTree/TransformTreeManager.cpp
+    src/common/TransformTree/RobotTfTree.cpp
+    src/common/Ballistic/BallisticSolver.cpp
+    src/common/Ballistic/GimbalSolver.cpp
+    src/common/Ballistic/PredictedBallisticSolver.cpp
+    src/common/Ballistic/Rk4BallisticIntegrator.cpp
+    src/common/Ballistic/NewtonPredictedBallisticSolver.cpp)
+target_include_directories(infantry2_tf_replay_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+set_target_properties(infantry2_tf_replay_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_bin)
+target_link_libraries(infantry2_tf_replay_test PRIVATE tcs::communication ${OpenCV_LIBS}
+    ${YAMLCPP_LIBRARIES} Eigen3::Eigen Threads::Threads)
+
 # ── 推理进程（共享内存 + 信号量通信；各进程只编译一个模型，见 InferShm.h）──
 # 启动方式（先于主程序）：
 #   ./bin/armor_infer_process    （读 config armor.inference 段 + shm_key）

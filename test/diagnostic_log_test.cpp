@@ -4,6 +4,8 @@
 #include "common/PipelineResult.h"
 #include "common/Output/OutputContext.h"
 #include "tcs/communication/ImuMountCompensation.h"
+#include "tcs/communication/Infantry2PoseCompensation.h"
+#include <Eigen/Geometry>
 
 #include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
@@ -422,7 +424,78 @@ void checkImuInputAssociation(const fs::path& root, Log& log, d::TimePoint now, 
 }
 } // namespace
 
+int checkInfantry2Replay(const fs::path& source, const fs::path& matrices, const fs::path& output) {
+#if IS_INFANTRY_2
+    const auto runtime = readJson(matrices);
+    const auto& samples = runtime.at("samples");
+    const auto frames = readRecords(source / "input.jsonl");
+    const auto mcu = readRecords(source / "mcu.jsonl");
+    const auto origin = mcu.front().at("received_at_ns").get<std::int64_t>();
+    std::ifstream config(source / "effective_config.yaml");
+    check(config.good(), "无法读取真实配置");
+    const std::string config_text((std::istreambuf_iterator<char>(config)), {});
+    const auto root = output / std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    auto& log = Log::instance();
+    log.startSession({root, config_text, "infantry2-real-input-replay", true});
+    std::vector<ExtraInputInfo> expected;
+    std::size_t sample_index = 0;
+    for (std::size_t i = 0; i < frames.size(); i += 100) {
+        const auto& frame = frames[i];
+        const double time = (frame.at("state_sampled_at_ns").get<std::int64_t>()-origin)*1e-9;
+        if (time > samples.back().at("time_s").get<double>()) break;
+        tcs::YawChassisFusion::StrictPose original;
+        original.imu_euler_yaw = frame.at("imu_euler_yaw_rad");
+        original.imu_euler_pitch = frame.at("imu_euler_pitch_rad");
+        original.imu_euler_roll = frame.at("imu_euler_roll_rad");
+        original.yaw_pos = frame.at("yaw_rad");
+        original.pitch_angle = frame.at("pitch_rad");
+        const Eigen::Matrix3d head = (Eigen::AngleAxisd(original.imu_euler_yaw, Eigen::Vector3d::UnitZ()) *
+            Eigen::AngleAxisd(original.imu_euler_pitch, Eigen::Vector3d::UnitX()) *
+            Eigen::AngleAxisd(original.imu_euler_roll, Eigen::Vector3d::UnitY())).toRotationMatrix();
+        const Eigen::Matrix3d chain = (Eigen::AngleAxisd(original.yaw_pos, Eigen::Vector3d::UnitZ()) *
+            Eigen::AngleAxisd(original.pitch_angle, Eigen::Vector3d::UnitX())).toRotationMatrix();
+        const auto euler = (head*chain.transpose()).eval().eulerAngles(2,0,1);
+        original.chassis_yaw = euler[0];
+        original.chassis_pitch = euler[1];
+        original.chassis_roll = euler[2];
+        auto pose = original;
+        if (time >= samples.front().at("time_s").get<double>()) {
+            while (sample_index+1 < samples.size() && samples[sample_index+1].at("time_s").get<double>() <= time) ++sample_index;
+            tcs::Infantry2Kinematics::Matrix a{};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c) a[r][c] = samples[sample_index].at("A").at(r).at(c);
+            pose = tcs::compensateInfantry2StrictPose(original, a,
+                frame.at("mcu").at("packet").at("yaw_angle"), original.pitch_angle);
+        }
+        ExtraInputInfo info;
+        info.single = {pose.yaw_pos, pose.pitch_angle, pose.imu_euler_yaw, pose.imu_euler_pitch, pose.imu_euler_roll, pose.infantry2};
+        info.chassis_yaw = pose.chassis_yaw;
+        info.chassis_pitch = pose.chassis_pitch;
+        info.chassis_roll = pose.chassis_roll;
+        const d::TimePoint timestamp(std::chrono::nanoseconds(frame.at("frame_timestamp_ns").get<std::int64_t>()));
+        log.recordInputData(timestamp, info);
+        expected.push_back(info);
+    }
+    log.finishSession();
+    const auto recorded = readRecords(sessionDirectory(root) / "input.jsonl");
+    check(recorded.size() == expected.size() && expected.size() > 50, "真实姿态日志回放数量不符");
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& pose = expected[i];
+        check(recorded[i].contains("A") == pose.single.infantry2.has_value(), "A 日志与当前帧的补偿状态不符");
+        if (!pose.single.infantry2) continue;
+        const auto& packet = *pose.single.infantry2;
+        check(recorded[i].at("A") == packet.deformation, "A 日志与当前帧实际补偿矩阵不符");
+    }
+    std::cout << "真实帧 A 日志验证通过，帧数=" << expected.size() << '\n';
+    return 0;
+#else
+    throw std::invalid_argument("此真实回放模式需要 IS_INFANTRY_2");
+#endif
+}
+
 int main(int argc, char** argv) {
+    if (argc == 5 && std::string(argv[1]) == "infantry2-replay")
+        return checkInfantry2Replay(argv[2], argv[3], argv[4]);
     check(argc == 2 || argc == 3, "需要指定 cache 下的检查输出目录");
     const fs::path root = argv[1];
     fs::create_directories(root);

@@ -49,7 +49,8 @@ public:
         Eigen::Matrix3d chassis_rotation = Eigen::Matrix3d::Identity();
         Eigen::Vector3d yaw_position = Eigen::Vector3d::Zero();
         Eigen::Vector3d pitch_position = Eigen::Vector3d::Zero();
-        Eigen::Vector3d muzzle_offset = Eigen::Vector3d::Zero(); // headPos + muzzlePos
+        Eigen::Vector3d muzzle_offset = Eigen::Vector3d::Zero(); // headPos + A·muzzlePos
+        Eigen::Vector3d head_direction = Eigen::Vector3d::UnitY(); // A·[0,1,0]
         double current_yaw = 0.0;
         double current_pitch = 0.0;
         double bullet_velocity = 0.0;
@@ -189,7 +190,8 @@ private:
         cv::Mat   Rc;                // chassis 旋转（chassis -> world）
         cv::Vec3f yawPos;            // **有效** yaw 旋转中心相对 chassis 的位置（见 effectiveYawPos）
         cv::Vec3f pitchPos;          // pitch 节点相对 yaw_small（= 该旋转中心）的位置
-        cv::Vec3f u;                 // headPos + muzzlePos（muzzle 原点在 pitch 系中的位置）
+        cv::Vec3f u;                 // headPos + A·muzzlePos（muzzle 原点在 pitch 系中的位置）
+        cv::Vec3f headDirection = cv::Vec3f(0.0f, 1.0f, 0.0f); // A·muzzle 的 +y 指向
         float     totalYaw;          // 当前两级 yaw 关节角之和（SINGLE = yaw 关节角）
         double    stopZ;             // 弹道计算截止高度（world 系，米，由 buildContext 从配置赋值）
     };
