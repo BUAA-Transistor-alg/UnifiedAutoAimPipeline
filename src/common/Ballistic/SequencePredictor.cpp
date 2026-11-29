@@ -231,7 +231,7 @@ SequencePredictor::snapshotFromSingle(const tcs::RobotController::State& st,
     in.info.chassis_roll  = st.strict.chassis_roll;
     in.bullet_velocity     = bullet_velocity;
     in.auto_aim_switch     = (st.mcu.auto_aim_switch == 1);
-    // 底盘 yaw 修正项（原式：imu_euler_yaw − yaw_pos）
+    // 使用 strict 姿态中的世界 yaw 与关节 yaw 之差生成参考修正量。
     in.chassis_yaw_correction = st.strict.imu_euler_yaw - st.strict.yaw_pos;
     return in;
 }

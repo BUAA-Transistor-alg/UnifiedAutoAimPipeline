@@ -425,7 +425,7 @@ private:
         double bullet_velocity = 0.0;   // 恒为合法值（来自 main 电控遥测）
         bool   auto_aim_switch = false;
         // item.yaw 的底盘 yaw 修正项：
-        //   SINGLE    ：imu_euler_yaw − yaw_pos（原式）；
+        //   SINGLE    ：strict 中的 IMU yaw 与关节 yaw 之差；
         //   BIG_SMALL ：严格反解的 chassis 欧拉 yaw（与树的底盘欧拉角同一约定）
         double chassis_yaw_correction = 0.0;
         // 仅 BIG_SMALL：MPC 预测的大 yaw 世界方位角序列（长度 N、步长 dt_control），空 = 不可用
