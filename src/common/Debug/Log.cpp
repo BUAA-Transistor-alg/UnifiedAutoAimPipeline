@@ -642,6 +642,7 @@ struct Log::DiagnosticState {
     std::uint64_t next_plan_id = 0;
     std::array<std::uint64_t, 7> accepted{};
     std::array<std::uint64_t, 7> written{};
+    std::array<bool, 7> active_stages{};
     std::array<std::ofstream, 7> files;
     std::filesystem::path directory;
     Json metadata;
@@ -700,6 +701,14 @@ void Log::startSession(const SessionInfo& info) {
     if (state.active.load() || state.worker.joinable()) throw std::logic_error("Log: 诊断会话已经开启");
     if (info.output_directory.empty() || info.effective_config_yaml.empty() || info.build_id.empty())
         throw std::invalid_argument("Log: 会话输出目录、有效配置和构建标识必须填写");
+    auto stages = kStages;
+    if (!info.stages.empty()) {
+        stages.fill(false);
+        for (auto stage : info.stages) {
+            const auto index = stageIndex(stage);
+            stages[index] = kStages[index];
+        }
+    }
     std::filesystem::create_directories(info.output_directory);
     static std::atomic<std::uint64_t> session_number{0};
     const auto wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -721,8 +730,8 @@ void Log::startSession(const SessionInfo& info) {
                           {"queue_bytes", kQueueBytes}};
     putOptional(state.metadata, "infantry2_imu_compensation_enabled", info.infantry2_imu_compensation_enabled);
     for (std::size_t i = 0; i < kStages.size(); ++i) {
-        state.metadata["stages"][kStageNames[i]] = kStages[i];
-        if (!kStages[i]) continue;
+        state.metadata["stages"][kStageNames[i]] = stages[i];
+        if (!stages[i]) continue;
         state.files[i].exceptions(std::ios::failbit | std::ios::badbit);
         const auto filename = i == stageIndex(Stage::Imu) ? "imu.json" : std::string(kStageNames[i]) + ".jsonl";
         state.metadata["files"][kStageNames[i]] = filename;
@@ -739,7 +748,11 @@ void Log::startSession(const SessionInfo& info) {
     }
     state.writeMetadata("recording");
     state.worker = std::thread([&state] { state.run(); });
-    state.active.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(state.queue_mutex);
+        state.active_stages = stages;
+        state.active.store(true, std::memory_order_release);
+    }
 }
 
 void Log::finishSession() {
@@ -773,9 +786,10 @@ void Log::recordData(Stage stage, const Data& data) {
     auto& state = *diagnostic_;
     std::lock_guard<std::mutex> lock(state.queue_mutex);
     if (!state.active.load(std::memory_order_acquire)) throw std::logic_error("Log: 尚未开启接收诊断数据的会话");
+    const auto index = stageIndex(stage);
+    if (!state.active_stages[index]) return;
     if (state.queue.size() >= kQueueCapacity || state.queued_bytes > kQueueBytes - bytes)
         throw std::overflow_error("Log: 诊断队列已满");
-    const auto index = stageIndex(stage);
     Data owned = data;
     owned.context.recorded_at = recorded_at;
     state.queue.push_back({index, bytes, std::move(owned)});

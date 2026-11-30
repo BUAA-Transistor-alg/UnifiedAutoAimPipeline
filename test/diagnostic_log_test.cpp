@@ -65,6 +65,7 @@ std::vector<Json> readRecords(const fs::path& path) {
 
 void checkControlAdapter(const fs::path& root, Log& log, d::SessionInfo info) {
     info.output_directory = root / "control_adapter";
+    info.stages = {d::Stage::Control, d::Stage::Mcu, d::Stage::Imu};
     log.startSession(info);
     // 实际后台控制线程提供记录；未连接通信设备，不产生设备反馈或发送确认。
     tcs::McuMpcController controller(nullptr, 0.01, 3, 0.1, 0, 0, 0,
@@ -99,6 +100,12 @@ void checkControlAdapter(const fs::path& root, Log& log, d::SessionInfo info) {
     check(controller.takeControlRecords().records.empty(), "日志结束后没有关闭子模组采集");
     log.finishSession();
     const auto session = sessionDirectory(info.output_directory);
+    const auto metadata = readJson(session / "session.json");
+    for (const char* stage : {"input", "perception", "tracking", "predict"}) {
+        check(metadata.at("stages").at(stage) == false && !metadata.at("files").contains(stage),
+              "控制诊断会话包含图像处理阶段");
+        check(!fs::exists(session / (std::string(stage) + ".jsonl")), "会话创建了未选择的阶段文件");
+    }
     if (!log.enabled(d::Stage::Control)) {
         check(!fs::exists(session / "control.jsonl"), "关闭 control 后仍然创建了日志文件");
         return;

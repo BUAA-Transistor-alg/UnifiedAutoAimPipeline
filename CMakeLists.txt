@@ -61,7 +61,7 @@ include_directories(
 
 # ── TorqueController 子模组（单 yaw）：通信 + 融合 + MPC 一体化封装 ──
 # 命名隔离约定：本子模组用 tcs_ / tcs:: 前缀（头文件 tcs/...，C++ 命名空间 tcs）。
-# 仅链接其 RobotController 动态库（tcs::robot_comm_c），不构建子模组内的演示程序
+# 主程序链接其 RobotController 动态库（tcs::robot_comm_c）。
 add_subdirectory(sub_module/TorqueController ${CMAKE_BINARY_DIR}/torque_controller EXCLUDE_FROM_ALL)
 
 # ── TorqueControllerForBigSmallYaw_v2 子模组（双级 yaw）：与上面的单 yaw 子模组共存 ──
@@ -192,6 +192,18 @@ target_include_directories(diagnostic_log_test PRIVATE ${NLOHMANN_JSON_INCLUDE_D
 target_link_libraries(diagnostic_log_test PRIVATE Threads::Threads ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS}
     tcs::robot_comm_c tcbs)
 target_compile_definitions(diagnostic_log_test PRIVATE IS_INFANTRY_2=$<BOOL:${IS_INFANTRY_2}>)
+
+# 使用子模组的正弦控制入口和主工程的诊断日志。
+add_executable(control_demo_diagnostic EXCLUDE_FROM_ALL
+    sub_module/TorqueController/src/control_demo.cpp
+    src/common/Debug/Log.cpp
+    src/common/RobotConfig.cpp
+    src/common/PathResolver.cpp)
+target_compile_definitions(control_demo_diagnostic PRIVATE TCS_CONTROL_DEMO_DIAGNOSTICS
+    TCS_CONTROL_DEMO_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/config/robots/Infantry2.yaml")
+target_include_directories(control_demo_diagnostic PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+target_link_libraries(control_demo_diagnostic PRIVATE tcs::robot_comm_c tcbs Threads::Threads
+    ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS})
 
 # 使用实际单 yaw 后台循环检查控制周期及参考关联，不连接通信设备。
 add_executable(control_stamp_test EXCLUDE_FROM_ALL test/control_stamp_test.cpp)

@@ -129,17 +129,17 @@ common:
     # ══ 单 yaw 构型（mode = single 时必填；big_small 构型下可整段省略）══
     single:
       # ── 变换树各节点相对其父节点的固定偏移（单位：米）──
-      tf: # 小步参数
-        yaw_joint_z_offset: 0.32      # yaw 关节沿 z 轴偏移（相对 chassis）（实际上为pitch轴关节相对底盘最低点高度）
+      tf:
+        yaw_joint_z_offset: 0.22      # yaw 关节沿 z 轴偏移（相对 chassis）
         pitch_joint_y_offset: 0.0     # pitch 关节沿 y 轴偏移（相对 yaw 旋转中心）
         imu_offset_x: 0.0             # imu 相对 head 的 x 偏移 // head 节点实际上为 picth轴 和 一个垂直于picth轴且经过yaw轴的面 的交点位置
-        imu_offset_y: -0.03           # imu 相对 head 的 y 偏移
-        imu_offset_z: 0.13            # imu 相对 head 的 z 偏移
-        camera_offset_x: 0.0          # camera 相对 head 的 x 偏移
-        camera_offset_y: 0.0          # camera 相对 head 的 y 偏移
-        camera_offset_z: 0.1          # camera 相对 head 的 z 偏移
+        imu_offset_y: 0.165           # imu 相对 head 的 y 偏移
+        imu_offset_z: 0.01            # imu 相对 head 的 z 偏移
+        camera_offset_x: 0.055        # camera 相对 head 的 x 偏移
+        camera_offset_y: 0.17         # camera 相对 head 的 y 偏移
+        camera_offset_z: 0.0          # camera 相对 head 的 z 偏移
         muzzle_offset_x: 0.0          # muzzle 相对 head 的 x 偏移
-        muzzle_offset_y: 0.15         # muzzle 相对 head 的 y 偏移
+        muzzle_offset_y: 0.195        # muzzle 相对 head 的 y 偏移
         muzzle_offset_z: 0.0          # muzzle 相对 head 的 z 偏移
 
       # ── RobotController（TorqueController 子模组）构造参数 ──
@@ -153,18 +153,18 @@ common:
         b: 0.0321                   # 粘滞摩擦系数
         tau_d: 0.0                  # 常数扰动
         max_torque: 1.0             # 最大力矩（N·m）
-        max_torque_rate: 40.0       # 最大力矩变化率（N·m/s）
-        Q: 1.0                      # MPC 状态代价
-        R: 0.01                     # MPC 控制代价
-        Rd: 1.0                     # MPC 控制变化率代价
+        max_torque_rate: 32.0       # 最大力矩变化率（N·m/s）
+        Q: 5.0                      # MPC 状态代价
+        R: 0.05                     # MPC 控制代价
+        Rd: 100.0                   # MPC 预测窗口内力矩变化代价
         max_iter: 30                # MPC 迭代上限
-        integral_gain: 1.0         # yaw 力矩积分补偿比例系数
-        smooth_eps: 1e-6           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，很小的正数）
-        # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams，当前标定默认值）──
-        send_pitch_scale: -19.555727    # imu_euler_pitch → pitch_target_angle（发送）
-        send_pitch_offset: 11.279951    # 发送偏移
-        recv_pitch_scale: -1.141029     # mcu_pitch_angle → imu_euler_pitch（接收）
-        recv_pitch_offset: 0.729111   # 接收偏移
+        integral_gain: 0.01          # yaw 力矩积分补偿比例系数
+        smooth_eps: 1.0e-4           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)
+        # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams）──
+        send_pitch_scale: 23.892378 # imu_euler_pitch → pitch_target_angle（发送）
+        send_pitch_offset: 28.887766 # 发送偏移
+        recv_pitch_scale: 0.043528  # mcu_pitch_angle → imu_euler_pitch（接收）
+        recv_pitch_offset: -1.200446 # 接收偏移
 
   # ── 云台解算参数 ──
   # 注：弹速不在此段，见文件末尾顶层 mcu_telemetry 段（初始值 + 更新开关）。

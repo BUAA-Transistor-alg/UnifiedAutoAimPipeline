@@ -294,6 +294,8 @@ struct SessionInfo {
     std::string build_id;
     /// 本次构建是否开启 IS_INFANTRY_2 安装补偿；未知时使用 nullopt。
     std::optional<bool> infantry2_imu_compensation_enabled;
+    /// 会话所需阶段，留空时沿用全局阶段开关。
+    std::vector<Stage> stages{};
 };
 
 } // namespace diagnostics
