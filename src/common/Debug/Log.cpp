@@ -291,14 +291,16 @@ void validate(const d::ControlData& data) {
                 throw std::invalid_argument("Log: MPC 求解时间顺序错误");
             nonnegative(solver.duration_s);
             for (double value : {solver.previous_torque, solver.dt_control, solver.dt_sim,
-                                 solver.velocity_residual_scale}) finite(value);
+                                 solver.velocity_residual_scale, solver.first_torque_change_weight}) finite(value);
+            if (solver.first_torque_change_weight < 0.0)
+                throw std::invalid_argument("Log: 首步力矩变化权重不能为负数");
             if (solver.solution_valid) {
                 finite(solver.initial_cost);
                 finite(solver.final_cost);
             }
             if (solver.evaluation_valid) {
                 finite(solver.evaluated_cost);
-                if (solver.final_residuals.size() != 4 * n - 1 || solver.final_gradient.size() != n)
+                if (solver.final_residuals.size() != 4 * n || solver.final_gradient.size() != n)
                     throw std::invalid_argument("Log: MPC 残差或梯度长度不一致");
                 for (const auto* values : {&solver.final_residuals, &solver.final_gradient})
                     for (double value : *values) finite(value);
@@ -516,6 +518,7 @@ Json mpcJson(const tcs::YawMpcController::Diagnostics& data) {
             {"previous_torque_nm", solver.previous_torque},
             {"dt_control_s", solver.dt_control}, {"dt_sim_s", solver.dt_sim},
             {"velocity_residual_scale", solver.velocity_residual_scale},
+            {"first_torque_change_weight", solver.first_torque_change_weight},
             {"reference_sequence_rad", solver.reference},
             {"initial_increments_nm", solver.initial_increments},
             {"optimized_increments_nm", solverNumbers(solver.optimized_increments)},
@@ -715,7 +718,7 @@ void Log::startSession(const SessionInfo& info) {
     state.written.fill(0);
     state.queued_bytes = 0;
     state.stopping = false;
-    state.metadata = Json{{"schema_version", 4}, {"build_id", info.build_id},
+    state.metadata = Json{{"schema_version", 5}, {"build_id", info.build_id},
                           {"created_at_unix_ns", wall_ns}, {"clock", "steady_clock"},
                           {"timestamp_unit", "ns"}, {"queue_capacity", kQueueCapacity},
                           {"queue_bytes", kQueueBytes}};

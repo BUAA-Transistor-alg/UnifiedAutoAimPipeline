@@ -694,6 +694,8 @@ int main(int argc, char** argv) {
         }
         if (robot_controller) return;
         const auto& rp = cfg.common.singleYawRobotController();
+        // 相邻 MPC 控制周期首步力矩变化的平方代价权重。
+        constexpr double kFirstTorqueChangeWeight = 100.0;
         robot_controller = std::make_unique<tcs::RobotController>(
             rp.dtControl, rp.mpcPredN, rp.J, rp.tauC, rp.b, rp.tauD,
             rp.maxTorque, rp.maxTorqueRate, rp.Q, rp.R, rp.Rd, rp.maxIter,
@@ -703,7 +705,10 @@ int main(int argc, char** argv) {
                 rp.sendPitchScale, rp.sendPitchOffset,
                 rp.recvPitchScale, rp.recvPitchOffset},
             rp.sequenceMode,
-            /*smooth_eps=*/rp.smoothEps);
+            /*smooth_eps=*/rp.smoothEps,
+            /*feedback_delay_s=*/0.0,
+            /*velocity_residual_scale=*/0.0,
+            /*first_torque_change_weight=*/kFirstTorqueChangeWeight);
         Log::instance().recordControlData(*robot_controller);
         Log::instance().recordMcuData(*robot_controller);
         Log::instance().recordImuData(*robot_controller);

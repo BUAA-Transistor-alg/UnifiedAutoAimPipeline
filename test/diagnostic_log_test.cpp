@@ -315,7 +315,7 @@ void checkMcuInputAssociation(const fs::path& root, Log& log, d::TimePoint now, 
     log.finishSession();
     const auto session = sessionDirectory(info.output_directory);
     const auto metadata = readJson(session / "session.json");
-    check(metadata.at("schema_version") == 4 && metadata.at("mcu_dropped_records") == 0,
+    check(metadata.at("schema_version") == 5 && metadata.at("mcu_dropped_records") == 0,
           "MCU 会话版本或丢失统计错误");
     check(fs::exists(session / "mcu.jsonl") == log.enabled(d::Stage::Mcu), "MCU 独立开关与文件不符");
     check(metadata.at("records").at("mcu").at("written") == (log.enabled(d::Stage::Mcu) ? 2 : 0),
@@ -498,16 +498,62 @@ int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const f
     const auto samples = readJson(samples_path);
     const auto config = YAML::LoadFile((source / "effective_config.yaml").string());
     const auto params = config["common"]["big_small_yaw"]["single"]["robot_controller"];
-    auto controller = [&] {
+    auto controller = [&](double first_torque_change_weight) {
         const double dt = params["dt_control"].as<double>();
         return tcs::MPCController(dt, dt, params["J"].as<double>(), params["tau_c"].as<double>(),
             params["b"].as<double>(), params["tau_d"].as<double>(), params["max_torque"].as<double>(),
             params["max_torque_rate"].as<double>(), params["mpc_pred_n"].as<int>(),
             params["Q"].as<double>(), params["R"].as<double>(), params["Rd"].as<double>(),
-            params["max_iter"].as<int>(), params["smooth_eps"].as<double>(), 0.0);
+            params["max_iter"].as<int>(), params["smooth_eps"].as<double>(), 0.0,
+            first_torque_change_weight);
     };
-    auto recorded = controller();
-    auto plain = controller();
+    auto recorded = controller(100.0);
+    auto plain = controller(100.0);
+    auto unpenalized = controller(0.0);
+    for (double weight : {-1.0, std::numeric_limits<double>::infinity(),
+                          std::numeric_limits<double>::quiet_NaN()})
+        expectError<std::invalid_argument>([&] { controller(weight); });
+    // 单步速度平方代价的最优力矩具有解析解，输入取自实测状态。
+    for (double weight : {0.0, 10.0, 100.0}) {
+        const double dt = params["dt_control"].as<double>();
+        const double inertia = params["J"].as<double>();
+        const double friction = params["tau_c"].as<double>();
+        const double damping = params["b"].as<double>();
+        const double disturbance = params["tau_d"].as<double>();
+        const double limit = params["max_torque"].as<double>();
+        const double rate = params["max_torque_rate"].as<double>() * dt;
+        const double effort = params["R"].as<double>();
+        constexpr double velocity_scale = 1.4;
+        auto analytic = tcs::MPCController(dt, dt, inertia, friction, damping, disturbance,
+            limit, params["max_torque_rate"].as<double>(), 1, 0.0, effort,
+            params["Rd"].as<double>(), 100, params["smooth_eps"].as<double>(), velocity_scale, weight);
+        double previous = 0.0;
+        for (std::size_t i = 0; i < std::min<std::size_t>(samples.size(), 100); ++i) {
+            const auto& sample = samples[i];
+            const double omega = sample.at("omega");
+            const double g = dt / inertia;
+            const double c = omega + g * (-friction * std::tanh(100.0 * omega) - damping * omega + disturbance);
+            double expected = (weight * previous - velocity_scale * velocity_scale * g * c) /
+                (effort + weight + velocity_scale * velocity_scale * g * g);
+            expected = std::clamp(expected, std::max(-limit, previous - rate), std::min(limit, previous + rate));
+            const auto result = analytic.step(sample.at("theta"), omega,
+                {sample.at("reference")[0].get<double>()}, true);
+            const auto objective = [&](double torque) {
+                const double speed = c + g * torque;
+                const double change = torque - previous;
+                return 0.5 * (effort * torque * torque + velocity_scale * velocity_scale * speed * speed +
+                              weight * change * change);
+            };
+            // 按 Ceres 的 function_tolerance 检查解析最小代价，并独立检查硬约束。
+            check(objective(result.torque) - objective(expected) <= 1e-8 * (1.0 + objective(expected)) &&
+                  std::abs(result.torque) <= limit + 1e-12 && std::abs(result.torque - previous) <= rate + 1e-12,
+                  "首步力矩变化惩罚的最优代价或硬约束与解析解不符");
+            check(std::abs(result.diagnostics->final_residuals.back() - std::sqrt(weight) *
+                  result.diagnostics->optimized_increments.front()) < 1e-12,
+                  "首步力矩变化残差没有使用独立权重");
+            previous = result.torque;
+        }
+    }
     auto& log = Log::instance();
     std::ifstream config_file(source / "effective_config.yaml");
     check(config_file.good(), "无法读取实测配置");
@@ -515,16 +561,25 @@ int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const f
     log.startSession({output, config_text, "mpc-diagnostics-replay", true});
     std::vector<tcs::MPCController::Diagnostics> expected;
     double previous_torque = 0.0;
+    double previous_unpenalized = 0.0;
+    double change_cost = 0.0, unpenalized_change_cost = 0.0;
     for (const auto& sample : samples) {
         const double theta = sample.at("theta");
         const double omega = sample.at("omega");
         const auto reference = sample.at("reference").get<std::vector<double>>();
         const auto result = recorded.step(theta, omega, reference, true);
         const auto without_log = plain.step(theta, omega, reference);
+        const auto baseline = unpenalized.step(theta, omega, reference);
+        change_cost += (result.torque - previous_torque) * (result.torque - previous_torque);
+        unpenalized_change_cost += (baseline.torque - previous_unpenalized) * (baseline.torque - previous_unpenalized);
+        previous_unpenalized = baseline.torque;
         check(!without_log.diagnostics && result.diagnostics.has_value(), "MPC 内部采集开关无效");
         check(result.torque == without_log.torque && result.theta == without_log.theta &&
               result.omega == without_log.omega, "采集内部数据改变了 MPC 求解结果");
         const auto& solver = *result.diagnostics;
+        check(solver.first_torque_change_weight == 100.0 &&
+              std::abs(solver.final_residuals.back() - 10.0 * solver.optimized_increments.front()) < 1e-12,
+              "记录的首步力矩变化权重或残差错误");
         check(solver.solution_valid && solver.previous_torque == previous_torque &&
               solver.reference == reference, "求解快照没有保存本次实际输入");
         check(solver.started_at <= solver.finished_at && solver.duration_s >= 0.0 &&
@@ -534,7 +589,7 @@ int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const f
         // 从实际保存的 Ceres 残差独立复算代价，检查残差、参数和记录的关联。
         double cost = 0.0;
         for (double residual : solver.final_residuals) cost += residual * residual;
-        check(solver.evaluation_valid && solver.final_residuals.size() == 4 * reference.size() - 1 &&
+        check(solver.evaluation_valid && solver.final_residuals.size() == 4 * reference.size() &&
               solver.final_gradient.size() == reference.size() &&
               std::abs(cost * 0.5 - solver.evaluated_cost) < 1e-12 * (1.0 + cost),
               "保存的 Ceres 残差与求值结果不匹配");
@@ -564,6 +619,7 @@ int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const f
         expected.push_back(solver);
         previous_torque = result.torque;
     }
+    check(change_cost < unpenalized_change_cost, "实测输入下的跨周期力矩变化没有受到抑制");
     log.finishSession();
     const auto session = sessionDirectory(output);
     if (log.enabled(d::Stage::Control)) {
@@ -580,6 +636,7 @@ int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const f
                   solver.at("predicted_velocity_sequence_rad_s") == expected[i].predicted_velocities &&
                   solver.at("final_residuals") == expected[i].final_residuals &&
                   solver.at("final_gradient") == expected[i].final_gradient &&
+                  solver.at("first_torque_change_weight") == 100.0 &&
                   solver.at("message") == expected[i].message, "MPC 内部数据序列化后发生变化");
         }
     } else {
@@ -611,6 +668,8 @@ int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const f
     check(checked == 100, "实测报文的融合编号检查数量不足");
     std::cout << "实测输入 MPC 采集开关、求解结果、代价复算、日志序列化及融合编号检查通过，样本数="
               << expected.size() << '\n';
+    std::cout << "首步力矩变化解析检查通过，实测输入下的力矩增量平方和：weight=0 "
+              << unpenalized_change_cost << "，weight=100 " << change_cost << '\n';
     return 0;
 }
 
