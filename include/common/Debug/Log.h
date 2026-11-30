@@ -12,6 +12,7 @@
 #include "tcs/communication/McuDiagnostics.h"
 #include "tcs/communication/ImuDiagnostics.h"
 #include "tcs/communication/Infantry2Kinematics.h"
+#include "tcs/mpc/yaw_mpc_controller.h"
 
 struct ExtraInputInfo;
 struct PipelineResult;
@@ -212,8 +213,13 @@ struct PredictData {
 enum class ReferenceSource { Plan, Hold, Scan, External };
 
 /// 一个关节在一个控制周期内真实使用的输入、求解结果和发送状态。
-/// 本结构不含动态数组和字符串，供控制循环在数据产生处填写。
+/// MPC 内部快照由求解线程产生，原始 MCU/IMU 数据通过样本编号关联。
 struct ControlData {
+    std::optional<tcs::YawMpcController::Diagnostics> mpc;
+    std::optional<TimePoint> reference_set_at;
+    std::optional<bool> used_sequence;
+    std::optional<bool> auto_aim_enable;
+    std::optional<bool> yaw_torque_only_mode;
     /// 必须包含 control_tick_id；消费计划时同时填写 plan_id 和 reference_index。
     RecordContext context;
     /// 本记录对应的控制关节。

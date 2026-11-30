@@ -12,6 +12,7 @@
 
 #include <fstream>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -314,7 +315,7 @@ void checkMcuInputAssociation(const fs::path& root, Log& log, d::TimePoint now, 
     log.finishSession();
     const auto session = sessionDirectory(info.output_directory);
     const auto metadata = readJson(session / "session.json");
-    check(metadata.at("schema_version") == 3 && metadata.at("mcu_dropped_records") == 0,
+    check(metadata.at("schema_version") == 4 && metadata.at("mcu_dropped_records") == 0,
           "MCU 会话版本或丢失统计错误");
     check(fs::exists(session / "mcu.jsonl") == log.enabled(d::Stage::Mcu), "MCU 独立开关与文件不符");
     check(metadata.at("records").at("mcu").at("written") == (log.enabled(d::Stage::Mcu) ? 2 : 0),
@@ -493,7 +494,129 @@ int checkInfantry2Replay(const fs::path& source, const fs::path& matrices, const
 #endif
 }
 
+int checkMpcReplay(const fs::path& source, const fs::path& samples_path, const fs::path& output) {
+    const auto samples = readJson(samples_path);
+    const auto config = YAML::LoadFile((source / "effective_config.yaml").string());
+    const auto params = config["common"]["big_small_yaw"]["single"]["robot_controller"];
+    auto controller = [&] {
+        const double dt = params["dt_control"].as<double>();
+        return tcs::MPCController(dt, dt, params["J"].as<double>(), params["tau_c"].as<double>(),
+            params["b"].as<double>(), params["tau_d"].as<double>(), params["max_torque"].as<double>(),
+            params["max_torque_rate"].as<double>(), params["mpc_pred_n"].as<int>(),
+            params["Q"].as<double>(), params["R"].as<double>(), params["Rd"].as<double>(),
+            params["max_iter"].as<int>(), params["smooth_eps"].as<double>(), 0.0);
+    };
+    auto recorded = controller();
+    auto plain = controller();
+    auto& log = Log::instance();
+    std::ifstream config_file(source / "effective_config.yaml");
+    check(config_file.good(), "无法读取实测配置");
+    const std::string config_text((std::istreambuf_iterator<char>(config_file)), {});
+    log.startSession({output, config_text, "mpc-diagnostics-replay", true});
+    std::vector<tcs::MPCController::Diagnostics> expected;
+    double previous_torque = 0.0;
+    for (const auto& sample : samples) {
+        const double theta = sample.at("theta");
+        const double omega = sample.at("omega");
+        const auto reference = sample.at("reference").get<std::vector<double>>();
+        const auto result = recorded.step(theta, omega, reference, true);
+        const auto without_log = plain.step(theta, omega, reference);
+        check(!without_log.diagnostics && result.diagnostics.has_value(), "MPC 内部采集开关无效");
+        check(result.torque == without_log.torque && result.theta == without_log.theta &&
+              result.omega == without_log.omega, "采集内部数据改变了 MPC 求解结果");
+        const auto& solver = *result.diagnostics;
+        check(solver.solution_valid && solver.previous_torque == previous_torque &&
+              solver.reference == reference, "求解快照没有保存本次实际输入");
+        check(solver.started_at <= solver.finished_at && solver.duration_s >= 0.0 &&
+              solver.predicted_positions.front() == result.theta &&
+              solver.predicted_velocities.front() == result.omega &&
+              solver.optimized_torques.front() == result.torque, "求解轨迹和实际输出不匹配");
+        // 从实际保存的 Ceres 残差独立复算代价，检查残差、参数和记录的关联。
+        double cost = 0.0;
+        for (double residual : solver.final_residuals) cost += residual * residual;
+        check(solver.evaluation_valid && solver.final_residuals.size() == 4 * reference.size() - 1 &&
+              solver.final_gradient.size() == reference.size() &&
+              std::abs(cost * 0.5 - solver.evaluated_cost) < 1e-12 * (1.0 + cost),
+              "保存的 Ceres 残差与求值结果不匹配");
+        d::ControlData data{};
+        data.context.stamp.control_tick_id = expected.size();
+        data.joint = d::Joint::Yaw;
+        data.started_at = solver.started_at;
+        data.solution_valid = solver.solution_valid;
+        data.solver_iterations = solver.iterations;
+        data.solve_duration_s = solver.duration_s;
+        data.measured_position_rad = theta;
+        data.measured_velocity_rad_s = omega;
+        data.solver_position_rad = theta;
+        data.solver_velocity_rad_s = omega;
+        data.mpc_torque_nm = result.torque;
+        data.mpc.emplace();
+        data.mpc->feedback_valid = true;
+        data.mpc->feedback_read_started_at = solver.started_at;
+        data.mpc->feedback_read_finished_at = solver.started_at;
+        data.mpc->measured_position = theta;
+        data.mpc->measured_velocity = omega;
+        data.mpc->solver_position = theta;
+        data.mpc->solver_velocity = omega;
+        data.mpc->mpc_torque = result.torque;
+        data.mpc->solver = solver;
+        log.recordControlData(data);
+        expected.push_back(solver);
+        previous_torque = result.torque;
+    }
+    log.finishSession();
+    const auto session = sessionDirectory(output);
+    if (log.enabled(d::Stage::Control)) {
+        const auto rows = readRecords(session / "control.jsonl");
+        check(rows.size() == expected.size() && rows.size() > 100, "实测输入的 MPC 日志数量不符");
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& solver = rows[i].at("mpc").at("solver");
+            check(rows[i].at("stamp").at("control_tick_id") == i &&
+                  solver.at("reference_sequence_rad") == expected[i].reference &&
+                  solver.at("initial_increments_nm") == expected[i].initial_increments &&
+                  solver.at("optimized_increments_nm") == expected[i].optimized_increments &&
+                  solver.at("optimized_torque_sequence_nm") == expected[i].optimized_torques &&
+                  solver.at("predicted_position_sequence_rad") == expected[i].predicted_positions &&
+                  solver.at("predicted_velocity_sequence_rad_s") == expected[i].predicted_velocities &&
+                  solver.at("final_residuals") == expected[i].final_residuals &&
+                  solver.at("final_gradient") == expected[i].final_gradient &&
+                  solver.at("message") == expected[i].message, "MPC 内部数据序列化后发生变化");
+        }
+    } else {
+        check(!fs::exists(session / "control.jsonl"), "关闭开关后仍然输出 MPC 日志");
+    }
+
+    // 使用实测帧保存的报文检验融合输出的样本编号与时间记录。
+    tcs::YawChassisFusion fusion;
+    const auto frames = readRecords(source / "input.jsonl");
+    std::size_t checked = 0;
+    for (const auto& frame : frames) {
+        const auto& mcu = frame.at("mcu").at("packet");
+        const auto& imu = frame.at("imu").at("mount_compensated");
+        const auto mcu_id = frame.at("stamp").at("mcu_sample_id").get<std::uint64_t>();
+        const auto imu_id = frame.at("stamp").at("imu_sample_id").get<std::uint64_t>();
+        fusion.onMcu(mcu.at("yaw_angle"), mcu.at("yaw_omega"), frame.at("pitch_rad"),
+                     mcu.at("chassis_imu_yaw"), mcu.at("chassis_imu_omega"), mcu_id);
+        const auto before = std::chrono::steady_clock::now();
+        fusion.onImu(imu.at("euler_yaw"), imu.at("euler_pitch"), imu.at("euler_roll"),
+                     imu.at("gx"), imu.at("gy"), imu.at("gz"), imu_id);
+        const auto after = std::chrono::steady_clock::now();
+        const auto state = fusion.output();
+        if (!state.valid) continue;
+        check(state.imu_sample_id == imu_id && state.mcu_sample_id == mcu_id && state.updated_at &&
+              *state.updated_at >= before && *state.updated_at <= after,
+              "融合快照的样本编号和更新时间不匹配");
+        if (++checked == 100) break;
+    }
+    check(checked == 100, "实测报文的融合编号检查数量不足");
+    std::cout << "实测输入 MPC 采集开关、求解结果、代价复算、日志序列化及融合编号检查通过，样本数="
+              << expected.size() << '\n';
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 5 && std::string(argv[1]) == "mpc-replay")
+        return checkMpcReplay(argv[2], argv[3], argv[4]);
     if (argc == 5 && std::string(argv[1]) == "infantry2-replay")
         return checkInfantry2Replay(argv[2], argv[3], argv[4]);
     check(argc == 2 || argc == 3, "需要指定 cache 下的检查输出目录");

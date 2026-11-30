@@ -31,7 +31,7 @@ constexpr bool kLogInput = true;
 constexpr bool kLogPerception = true;
 constexpr bool kLogTracking = true;
 constexpr bool kLogPredict = true;
-constexpr bool kLogControl = true;
+constexpr bool kLogControl = true;  // 控制周期及 MPC 求解内部数据
 constexpr bool kLogMcu = true;
 constexpr bool kLogImu = true;
 constexpr std::array<bool, 7> kStages{
@@ -267,11 +267,75 @@ void validate(const d::ControlData& data) {
              data.predicted_next_velocity_rad_s, data.mpc_torque_nm, data.integral_torque_nm,
              data.integral_increment_nm, data.command_torque_nm, data.measured_torque_nm,
              data.command_position_rad, data.command_velocity_rad_s}) finite(value);
+    if (data.mpc) {
+        const auto& mpc = *data.mpc;
+        if (mpc.feedback_read_finished_at < mpc.feedback_read_started_at)
+            throw std::invalid_argument("Log: MPC 反馈读取时间顺序错误");
+        nonnegative(mpc.feedback_delay_s);
+        for (double value : mpc.world_reference) finite(value);
+        if (mpc.feedback_valid) {
+            for (double value : {mpc.measured_position, mpc.measured_velocity, mpc.imu_yaw,
+                    mpc.solver_position, mpc.solver_velocity, mpc.solver_imu_yaw,
+                    mpc.mpc_torque, mpc.integral_before,
+                    mpc.unlimited_command_torque}) finite(value);
+        }
+        if (mpc.solver) {
+            const auto& solver = *mpc.solver;
+            const auto n = solver.reference.size();
+            if (n == 0 || solver.initial_increments.size() != n || solver.optimized_increments.size() != n ||
+                solver.optimized_torques.size() != n ||
+                (solver.solution_valid && (solver.predicted_positions.size() != n ||
+                                          solver.predicted_velocities.size() != n)))
+                throw std::invalid_argument("Log: MPC 求解序列长度不一致");
+            if (solver.finished_at < solver.started_at)
+                throw std::invalid_argument("Log: MPC 求解时间顺序错误");
+            nonnegative(solver.duration_s);
+            for (double value : {solver.previous_torque, solver.dt_control, solver.dt_sim,
+                                 solver.velocity_residual_scale}) finite(value);
+            if (solver.solution_valid) {
+                finite(solver.initial_cost);
+                finite(solver.final_cost);
+            }
+            if (solver.evaluation_valid) {
+                finite(solver.evaluated_cost);
+                if (solver.final_residuals.size() != 4 * n - 1 || solver.final_gradient.size() != n)
+                    throw std::invalid_argument("Log: MPC 残差或梯度长度不一致");
+                for (const auto* values : {&solver.final_residuals, &solver.final_gradient})
+                    for (double value : *values) finite(value);
+            }
+            for (const auto* values : {&solver.reference, &solver.initial_increments,
+                    &solver.predicted_positions, &solver.predicted_velocities})
+                for (double value : *values) finite(value);
+            if (solver.solution_valid)
+                for (const auto* values : {&solver.optimized_increments, &solver.optimized_torques})
+                    for (double value : *values) finite(value);
+        }
+    }
 }
 
 std::size_t payloadBytes(const d::InputData&) { return sizeof(d::InputData); }
 std::size_t payloadBytes(const d::TrackingData&) { return sizeof(d::TrackingData); }
-std::size_t payloadBytes(const d::ControlData&) { return sizeof(d::ControlData); }
+std::size_t payloadBytes(const d::ControlData& data) {
+    std::size_t size = sizeof(data);
+    const auto add = [&](std::size_t count, std::size_t element_size) {
+        if (count > kQueueBytes / element_size || size > kQueueBytes - count * element_size)
+            throw std::length_error("Log: MPC 记录超过队列容量");
+        size += count * element_size;
+    };
+    if (data.mpc) {
+        add(data.mpc->world_reference.size(), sizeof(double));
+        if (data.mpc->solver) {
+            const auto& solver = *data.mpc->solver;
+            add(solver.message.size(), sizeof(char));
+            for (const auto* values : {&solver.reference, &solver.initial_increments,
+                    &solver.optimized_increments, &solver.optimized_torques,
+                    &solver.predicted_positions, &solver.predicted_velocities,
+                    &solver.final_residuals, &solver.final_gradient})
+                add(values->size(), sizeof(double));
+        }
+    }
+    return size;
+}
 std::size_t payloadBytes(const d::McuData&) { return sizeof(d::McuData); }
 std::size_t payloadBytes(const d::ImuData&) { return sizeof(d::ImuData); }
 
@@ -409,12 +473,71 @@ Json serialize(const d::PredictData& data) {
     return object;
 }
 
+Json solverNumber(double value) {
+    // 求解失败时保留非有限数值的类别，避免 JSON 将其静默写成 null。
+    if (std::isfinite(value)) return value;
+    if (std::isnan(value)) return "NaN";
+    return value > 0 ? "+Infinity" : "-Infinity";
+}
+
+Json solverNumbers(const std::vector<double>& values) {
+    auto array = Json::array();
+    for (double value : values) array.push_back(solverNumber(value));
+    return array;
+}
+
+Json mpcJson(const tcs::YawMpcController::Diagnostics& data) {
+    Json object{{"feedback_valid", data.feedback_valid},
+                {"feedback_read_started_at_ns", timeNs(data.feedback_read_started_at)},
+                {"feedback_read_finished_at_ns", timeNs(data.feedback_read_finished_at)},
+                {"feedback_delay_s", data.feedback_delay_s},
+                {"world_reference_sequence_rad", data.world_reference}};
+    putOptional(object, "feedback_updated_at_ns", data.feedback_updated_at);
+    putOptional(object, "feedback_imu_sample_id", data.feedback_imu_sample_id);
+    putOptional(object, "feedback_mcu_sample_id", data.feedback_mcu_sample_id);
+    putOptional(object, "reference_mcu_sample_id", data.reference_mcu_sample_id);
+    if (data.feedback_valid) {
+        object["imu_yaw_rad"] = data.imu_yaw;
+        object["solver_imu_yaw_rad"] = data.solver_imu_yaw;
+        object["integral_before_nm"] = data.integral_before;
+        object["unlimited_command_torque_nm"] = data.unlimited_command_torque;
+    }
+    if (data.solver) {
+        const auto& solver = *data.solver;
+        object["solver"] = Json{
+            {"started_at_ns", timeNs(solver.started_at)},
+            {"finished_at_ns", timeNs(solver.finished_at)},
+            {"termination_type", solver.termination_type}, {"message", solver.message},
+            {"successful_steps", solver.successful_steps}, {"unsuccessful_steps", solver.unsuccessful_steps},
+            {"initial_cost", solverNumber(solver.initial_cost)}, {"final_cost", solverNumber(solver.final_cost)},
+            {"evaluation_valid", solver.evaluation_valid},
+            {"final_residuals", solverNumbers(solver.final_residuals)},
+            {"final_gradient", solverNumbers(solver.final_gradient)},
+            {"previous_torque_nm", solver.previous_torque},
+            {"dt_control_s", solver.dt_control}, {"dt_sim_s", solver.dt_sim},
+            {"velocity_residual_scale", solver.velocity_residual_scale},
+            {"reference_sequence_rad", solver.reference},
+            {"initial_increments_nm", solver.initial_increments},
+            {"optimized_increments_nm", solverNumbers(solver.optimized_increments)},
+            {"optimized_torque_sequence_nm", solverNumbers(solver.optimized_torques)},
+            {"predicted_position_sequence_rad", solver.predicted_positions},
+            {"predicted_velocity_sequence_rad_s", solver.predicted_velocities}};
+        if (solver.evaluation_valid) object["solver"]["evaluated_cost"] = solver.evaluated_cost;
+    }
+    return object;
+}
+
 Json serialize(const d::ControlData& data) {
     auto object = contextJson(data.context);
     object["joint"] = jointName(data.joint);
     if (data.reference_source) object["reference_source"] = referenceName(*data.reference_source);
     object["started_at_ns"] = timeNs(data.started_at);
     object["integral_enabled"] = data.integral_enabled;
+    if (data.mpc) object["mpc"] = mpcJson(*data.mpc);
+    putOptional(object, "reference_set_at_ns", data.reference_set_at);
+    putOptional(object, "used_sequence", data.used_sequence);
+    putOptional(object, "auto_aim_enable", data.auto_aim_enable);
+    putOptional(object, "yaw_torque_only_mode", data.yaw_torque_only_mode);
     putOptional(object, "solution_valid", data.solution_valid);
     putOptional(object, "actual_period_s", data.actual_period_s);
     putOptional(object, "feedback_received_at_ns", data.feedback_received_at);
@@ -592,7 +715,7 @@ void Log::startSession(const SessionInfo& info) {
     state.written.fill(0);
     state.queued_bytes = 0;
     state.stopping = false;
-    state.metadata = Json{{"schema_version", 3}, {"build_id", info.build_id},
+    state.metadata = Json{{"schema_version", 4}, {"build_id", info.build_id},
                           {"created_at_unix_ns", wall_ns}, {"clock", "steady_clock"},
                           {"timestamp_unit", "ns"}, {"queue_capacity", kQueueCapacity},
                           {"queue_bytes", kQueueBytes}};
@@ -799,6 +922,36 @@ void Log::recordControlBatch(const tcs::ControlRecordBatch& batch) {
         yaw.command_velocity_rad_s = record.yaw_target_velocity;
         yaw.command_torque_nm = record.yaw_torque;
         yaw.command_send_succeeded = record.command_send_succeeded;
+        yaw.reference_set_at = record.reference_set_at;
+        yaw.used_sequence = record.used_sequence;
+        yaw.auto_aim_enable = record.auto_aim_enable;
+        yaw.yaw_torque_only_mode = record.yaw_torque_only_mode;
+        yaw.mpc = record.mpc;
+        if (record.mpc) {
+            const auto& mpc = *record.mpc;
+            yaw.feedback_sample_timestamp = mpc.feedback_updated_at;
+            if (mpc.feedback_valid) {
+                yaw.measured_position_rad = mpc.measured_position;
+                yaw.measured_velocity_rad_s = mpc.measured_velocity;
+                yaw.solver_position_rad = mpc.solver_position;
+                yaw.solver_velocity_rad_s = mpc.solver_velocity;
+                yaw.previous_predicted_position_rad = mpc.previous_predicted_position;
+                yaw.mpc_torque_nm = mpc.mpc_torque;
+                yaw.command_torque_limited = mpc.command_torque_limited;
+            }
+            if (mpc.solver) {
+                const auto& solver = *mpc.solver;
+                yaw.solution_valid = solver.solution_valid;
+                yaw.solver_iterations = solver.iterations;
+                yaw.solve_duration_s = solver.duration_s;
+                if (solver.solution_valid) {
+                    yaw.mpc_torque_limited = solver.first_torque_limited;
+                    yaw.mpc_torque_rate_limited = solver.first_torque_rate_limited;
+                    yaw.predicted_next_position_rad = solver.predicted_positions.front();
+                    yaw.predicted_next_velocity_rad_s = solver.predicted_velocities.front();
+                }
+            }
+        }
         if (record.command_send_succeeded.has_value()) yaw.command_submitted_at = record.command_submitted_at;
         const bool continuous = record.stamp.control_tick_id && state.previous_control_tick &&
             *record.stamp.control_tick_id > *state.previous_control_tick &&
