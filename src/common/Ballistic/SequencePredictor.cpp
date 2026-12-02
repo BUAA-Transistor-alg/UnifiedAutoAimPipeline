@@ -202,6 +202,12 @@ SequencePredictor::Result SequencePredictor::predict(const tcs::RobotController:
                                            const std::chrono::steady_clock::time_point& timestamp,
                                            double bullet_velocity)
 {
+#if IS_INFANTRY_2
+    if (!st.fused.valid) {
+        invalidate();
+        return {};
+    }
+#endif
     return predictImpl(snapshotFromSingle(st, bullet_velocity), predictor, timestamp);
 }
 
@@ -213,7 +219,7 @@ SequencePredictor::Result SequencePredictor::predict(const bsy::RobotState& st,
     return predictImpl(snapshotFromBigSmall(st, bullet_velocity), predictor, timestamp);
 }
 
-// 单 yaw 构型的输入快照：姿态读 st.strict、自瞄开关读 st.mcu；
+// 单 yaw 构型的输入快照：按编译开关选取控制姿态，自瞄开关读 st.mcu；
 // 弹速由调用方传入（main 电控遥测最新值，见 common/McuTelemetry.h，恒为合法值），
 // 此处不再读 st.mcu
 SequencePredictor::InputSnapshot
@@ -221,18 +227,27 @@ SequencePredictor::snapshotFromSingle(const tcs::RobotController::State& st,
                                       double bullet_velocity) const {
     InputSnapshot in;
     in.big_small = false;
+#if IS_INFANTRY_2
+    // 控制运动链使用 MCU 主导的底盘姿态和编码器关节角。
+    in.info.single.yaw_pos = std::remainder(st.fused.yaw_pos, 2.0 * M_PI);
+    in.info.single.pitch_angle = st.mcu.pitch_angle;
+    in.info.chassis_yaw = st.fused.chassis_yaw;
+    in.info.chassis_pitch = st.fused.chassis_pitch;
+    in.info.chassis_roll = st.fused.chassis_roll;
+    in.chassis_yaw_correction = st.fused.chassis_yaw;
+#else
     in.info.single.yaw_pos         = st.strict.yaw_pos;
     in.info.single.pitch_angle     = st.strict.pitch_angle;
-    in.info.single.imu_euler_yaw   = st.strict.imu_euler_yaw;
-    in.info.single.imu_euler_pitch = st.strict.imu_euler_pitch;
-    in.info.single.imu_euler_roll  = st.strict.imu_euler_roll;
     in.info.chassis_yaw   = st.strict.chassis_yaw;
     in.info.chassis_pitch = st.strict.chassis_pitch;
     in.info.chassis_roll  = st.strict.chassis_roll;
+    in.chassis_yaw_correction = st.strict.imu_euler_yaw - st.strict.yaw_pos;
+#endif
+    in.info.single.imu_euler_yaw   = st.strict.imu_euler_yaw;
+    in.info.single.imu_euler_pitch = st.strict.imu_euler_pitch;
+    in.info.single.imu_euler_roll  = st.strict.imu_euler_roll;
     in.bullet_velocity     = bullet_velocity;
     in.auto_aim_switch     = (st.mcu.auto_aim_switch == 1);
-    // 底盘 yaw 修正项（原式：imu_euler_yaw − yaw_pos）
-    in.chassis_yaw_correction = st.strict.imu_euler_yaw - st.strict.yaw_pos;
     return in;
 }
 

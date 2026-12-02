@@ -57,6 +57,12 @@ void GimbalOutput::update(const PipelineResult& result, tcs::RobotController*,
 
     // ── 直接读取串口/MPC 状态（不经流水线）──
     const tcs::RobotController::State st = rc_.getState();
+#if IS_INFANTRY_2
+    if (!st.fused.valid) return;
+    const double current_world_yaw = st.fused.world_yaw;
+#else
+    const double current_world_yaw = st.strict.yaw_pos;
+#endif
 
     // ── 取当帧预测（main 弹道线程经 SequencePredictor::predict 写入 ctx：
     //    含预测云台控制序列 + 瞄准点 + yaw 系原点）──
@@ -169,12 +175,12 @@ void GimbalOutput::update(const PipelineResult& result, tcs::RobotController*,
             // 输出、扫描段 = 扫描轨迹，是否让电控进入自瞄分支由配置决定。
             bool auto_aim = sentry_.holdAutoAimEnable();
             if (sentry_.scanning()) {
-                sentry_.buildYawSequence(n, dt_control_, st.strict.yaw_pos,
+                sentry_.buildYawSequence(n, dt_control_, current_world_yaw,
                                          result.frame_timestamp, yaw_out);
                 sentry_.buildPitchSequence(n, dt_control_, result.frame_timestamp, pitch_out);
                 auto_aim = sentry_.scanAutoAimEnable();
             } else {
-                const double hold_yaw   = have_last_valid_ ? last_valid_yaw_ : st.strict.yaw_pos;
+                const double hold_yaw   = have_last_valid_ ? last_valid_yaw_ : current_world_yaw;
                 const double hold_pitch = have_last_valid_ ? last_valid_pitch_ : st.strict.pitch_angle;
                 yaw_out.assign((size_t)n, hold_yaw);
                 pitch_out.assign((size_t)n, hold_pitch);
@@ -192,7 +198,7 @@ void GimbalOutput::update(const PipelineResult& result, tcs::RobotController*,
                     /*integral_enable=*/false);
         } else {
             // 原行为（未开启哨兵控制器时与引入本功能前完全一致）
-            const double hold_yaw   = st.strict.yaw_pos;
+            const double hold_yaw   = current_world_yaw;
             const double hold_pitch = st.strict.pitch_angle;
             ctx.fire_out = std::vector<bool>{false};   // 预测不可用：无有效 fire（首元素为 false）
             rc_.set(/*auto_aim_enable=*/false, /*yaw_torque_only_mode=*/yaw_torque_only_mode_,
