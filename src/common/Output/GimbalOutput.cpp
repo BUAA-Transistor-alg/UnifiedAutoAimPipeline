@@ -58,8 +58,8 @@ void GimbalOutput::update(const PipelineResult& result, tcs::RobotController*,
     // ── 直接读取串口/MPC 状态（不经流水线）──
     const tcs::RobotController::State st = rc_.getState();
 #if IS_INFANTRY_2
-    if (!st.fused.valid) return;
-    const double current_world_yaw = st.fused.world_yaw;
+    if (!st.strict.mcu_at_imu) return;
+    const double current_world_yaw = st.strict.worldYawReference();
 #else
     const double current_world_yaw = st.strict.yaw_pos;
 #endif
