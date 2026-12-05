@@ -323,7 +323,7 @@ common:
 
   # ── 预测弹道解算参数 ──
   predicted_ballistic:
-    extra_predict_time: 0.06      # 额外预测时间（秒），叠加在弹道飞行时间之上 # 待调
+    extra_predict_time: 0.13      # 额外预测时间（秒），叠加在弹道飞行时间之上 # 待调
     max_iterations: 5             # 飞行时间迭代上限
     time_error_tolerance: 0.005    # 迭代提前停止的时间误差容差（秒）
 
@@ -345,11 +345,11 @@ common:
                                      # 例：M=6、K=4、n=3 → 索引 0,1,2 为前导精确点；
                                      # 索引 3 起为原划分序列（实际点 3,7,11,15,19,23，共 24 点）。
     pitch_seq_lead: 5               # m：pitch 序列提前数（必须小于总返回点数 (M-1)*K+1+n），pitch 序列截取第 m 个之后
-    fire_seq_lead: 5                 # o：fire 序列提前数，fire 序列截取第 o 个之后
-    pitch_bias: -0.06             # pitch 轴偏置（弧度），输出时叠加
+    fire_seq_lead: 1                 # o：fire 序列提前数，fire 序列截取第 o 个之后
+    pitch_bias: -0.044             # pitch 轴偏置（弧度），输出时叠加
     yaw_bias: 0.0                    # yaw 轴偏置（弧度），输出时叠加
     fire_angle_lower_limit: 0.0  # 0° # fire 判定角度阈值下限（弧度）
-    fire_angle_length: 0.01          # fire 判定弧长（米）：动态阈值 = length / 目标与 yaw 原点 xy 距离
+    fire_angle_length: 0.05          # fire 判定弧长（米）：动态阈值 = length / 目标与 yaw 原点 xy 距离
     aim_stick_ratio: 0.1             # 瞄准点滞回幅度系数（无单位，>=0；0 = 关闭）：SequencePredictor 在
                                      # “慢目标”帧启用瞄准点滞回时，滞回量 = ratio × (t=0 全部瞄准点到
                                      # 预测车体中心的平均距离)。
