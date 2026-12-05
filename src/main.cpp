@@ -694,6 +694,14 @@ int main(int argc, char** argv) {
         }
         if (robot_controller) return;
         const auto& rp = cfg.common.singleYawRobotController();
+#if IS_INFANTRY_2
+        const auto& bp=rp.twoInertia;
+        const tcs::TwoInertiaParams belt{
+            bp.motorInertia,bp.headInertia,bp.stiffness,bp.damping,
+            bp.motorViscous,bp.headViscous,bp.motorCoulomb,bp.headCoulomb,
+            bp.constantTorque,bp.inputDelay,bp.initialGyroBias,
+            bp.velocityWeight,bp.relativeVelocityWeight,bp.twistWeight,bp.observationTimeout};
+#endif
         robot_controller = std::make_unique<tcs::RobotController>(
             rp.dtControl, rp.mpcPredN, rp.J, rp.tauC, rp.b, rp.tauD,
             rp.maxTorque, rp.maxTorqueRate, rp.Q, rp.R, rp.Rd, rp.maxIter,
@@ -703,7 +711,11 @@ int main(int argc, char** argv) {
                 rp.sendPitchScale, rp.sendPitchOffset,
                 rp.recvPitchScale, rp.recvPitchOffset},
             rp.sequenceMode,
-            /*smooth_eps=*/rp.smoothEps);
+            /*smooth_eps=*/rp.smoothEps
+#if IS_INFANTRY_2
+            , /*velocity_residual_scale=*/0.0, belt
+#endif
+            );
         Log::instance().recordControlData(*robot_controller);
         Log::instance().recordMcuData(*robot_controller);
         Log::instance().recordImuData(*robot_controller);

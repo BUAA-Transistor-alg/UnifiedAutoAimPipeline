@@ -197,6 +197,13 @@ target_compile_definitions(diagnostic_log_test PRIVATE IS_INFANTRY_2=$<BOOL:${IS
 add_executable(control_stamp_test EXCLUDE_FROM_ALL test/control_stamp_test.cpp)
 target_link_libraries(control_stamp_test PRIVATE tcs::robot_comm_c Threads::Threads)
 
+# 使用真实接收报文验证双惯量状态估计、求解约束与配置传递，不连接通信设备。
+add_executable(two_inertia_mpc_test EXCLUDE_FROM_ALL test/two_inertia_mpc_test.cpp
+    src/common/RobotConfig.cpp src/common/PathResolver.cpp)
+set_target_properties(two_inertia_mpc_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+target_include_directories(two_inertia_mpc_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+target_link_libraries(two_inertia_mpc_test PRIVATE tcs::robot_comm_c tcbs ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS})
+
 # ── 推理进程（共享内存 + 信号量通信；各进程只编译一个模型，见 InferShm.h）──
 # 启动方式（先于主程序）：
 #   ./bin/armor_infer_process    （读 config armor.inference 段 + shm_key）

@@ -153,15 +153,34 @@ common:
         b: 0.0321                   # 粘滞摩擦系数
         tau_d: 0.0                  # 常数扰动
         max_torque: 1.0             # 最大力矩（N·m）
-        max_torque_rate: 8.0       # 最大力矩变化率（N·m/s）
+        max_torque_rate: 8.0       # 单惯量分支的最大力矩变化率（N·m/s）
         Q: 5.0                      # MPC 状态代价
         R: 0.05                     # MPC 控制代价
-        Rd: 1000.0                  # MPC 预测窗口内力矩变化代价
+        Rd: 1000.0                  # 单惯量分支的力矩变化代价
         max_iter: 30                # MPC 迭代上限
-        integral_gain: 0.01          # yaw 力矩积分补偿比例系数
+        integral_gain: 0.01          # 单惯量积分系数；双惯量扰动力矩估计的过程噪声尺度
         smooth_eps: 1.0e-4           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)
         feedback_delay_s: 0
         velocity_residual_scale: 0
+        # IS_INFANTRY_2=ON 时使用双惯量模型，惯量折算到当前编码器角度坐标。
+        two_inertia:
+          max_torque_rate: 40.0
+          Rd: 0.1
+          motor_inertia: 0.0003368463650464145
+          head_inertia: 0.00404806456542336
+          stiffness: 5.907355477778722
+          damping: 0.06573253807219884
+          motor_viscous: 0.0010575488909165386
+          head_viscous: 2.4270527145653777e-13
+          motor_coulomb: 0.012772089259408804
+          head_coulomb: 0.002402237953099743
+          constant_torque: -0.00016393048494164894
+          input_delay_s: 0.007824387982096384
+          initial_gyro_bias: 0.0006896041577434441
+          velocity_weight: 0.02
+          relative_velocity_weight: 0.05
+          twist_weight: 0.1
+          observation_timeout_s: 0.05
         # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams）──
         send_pitch_scale: 23.892378 # imu_euler_pitch → pitch_target_angle（发送）
         send_pitch_offset: 28.887766 # 发送偏移

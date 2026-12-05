@@ -145,11 +145,19 @@ public:
         double R;                // MPC 控制代价
         double Rd;               // MPC 控制变化率代价
         int    maxIter;          // MPC 迭代上限
-        double integralGain;     // yaw 力矩积分补偿比例系数
+        double integralGain;     // 单惯量积分系数；双惯量附加扰动力矩的过程噪声尺度
         double smoothEps;        // 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，
                                  // 很小的正数，子模组默认 1e-6；|err| ≫ √a 时 ≈ |err|，
                                  // err = 0 附近连续可导）
         // ── MCU 数据线性映射标定参数（tcs::McuDataPreprocessor::LinearParams，当前标定默认值）──
+#if IS_INFANTRY_2
+        struct TwoInertiaParams {
+            double motorInertia, headInertia, stiffness, damping;
+            double motorViscous, headViscous, motorCoulomb, headCoulomb;
+            double constantTorque, inputDelay, initialGyroBias;
+            double velocityWeight, relativeVelocityWeight, twistWeight, observationTimeout;
+        } twoInertia;
+#endif
         double sendPitchScale;   // imu_euler_pitch → pitch_target_angle（发送）
         double sendPitchOffset;  // 发送偏移
         double recvPitchScale;   // mcu_pitch_angle → imu_euler_pitch（接收）
