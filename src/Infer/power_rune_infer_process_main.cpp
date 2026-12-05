@@ -50,6 +50,7 @@ int main() {
         [&](const std::vector<const cv::Mat*>& imgs, char* out_area, size_t out_cap) {
             return engine->runInference(imgs, out_area, out_cap);
         });
+    cfg.reportStartupReady("power_rune");
     server.run([]() { return g_running != 0; });
 
     std::cout << "[InferProcess] PowerRune inference process exiting." << std::endl;

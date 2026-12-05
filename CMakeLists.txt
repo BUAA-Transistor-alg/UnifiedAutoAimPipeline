@@ -59,6 +59,12 @@ include_directories(
     ${FFMPEG_INCLUDE_DIRS}
 )
 
+add_executable(check_robot_config
+    tools/check_robot_config.cpp
+    src/common/RobotConfig.cpp
+    src/common/PathResolver.cpp)
+target_link_libraries(check_robot_config PRIVATE ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS})
+
 # ── TorqueController 子模组（单 yaw）：通信 + 融合 + MPC 一体化封装 ──
 # 命名隔离约定：本子模组用 tcs_ / tcs:: 前缀（头文件 tcs/...，C++ 命名空间 tcs）。
 # 仅链接其 RobotController 动态库（tcs::robot_comm_c），不构建子模组内的演示程序

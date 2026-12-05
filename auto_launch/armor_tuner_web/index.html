@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Armor 参数调试</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="frame topbar">
+      <div class="identity"><span class="brand-mark" aria-hidden="true">◈</span><span>UnifiedAutoAim</span></div>
+      <span id="machine" class="machine">读取机型</span>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="heading">
+      <h1>Armor 参数调试</h1>
+      <button id="show-history" class="secondary" type="button">版本记录</button>
+    </div>
+    <section class="overview" aria-label="运行状态">
+      <div><span class="caption">程序状态</span><strong id="phase" data-phase="idle"><span></span>连接中</strong></div>
+      <div><span class="caption">当前生效版本</span><strong class="mono" id="active">—</strong></div>
+      <div><span class="caption">编辑基准版本</span><strong class="mono" id="revision">—</strong></div>
+      <div><span class="caption">待应用改动</span><strong id="count">0 项</strong></div>
+    </section>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div class="editor">
+      <aside class="groups" aria-label="参数分组">
+        <h2>参数分组</h2>
+        <nav id="groups"></nav>
+      </aside>
+      <section class="parameters" aria-label="参数编辑">
+        <div class="tools">
+          <div>
+            <h2 id="group-title">全部参数</h2>
+            <span class="caption" id="result-count"></span>
+          </div>
+          <div class="filters">
+            <input id="search" type="search" placeholder="搜索参数、分组或说明" aria-label="搜索参数、分组或说明">
+            <label class="filter"><input id="modified" type="checkbox">仅改动</label>
+          </div>
+        </div>
+        <nav id="tracking-targets" class="tracking-targets" aria-label="跟踪对象" hidden>
+          <button class="group" type="button" data-target="all" aria-pressed="true" aria-controls="fields">全部对象</button>
+          <button class="group" type="button" data-target="robot" aria-pressed="false" aria-controls="fields">普通机器人</button>
+          <button class="group" type="button" data-target="outpost" aria-pressed="false" aria-controls="fields">前哨站</button>
+          <button class="group" type="button" data-target="base" aria-pressed="false" aria-controls="fields">基地</button>
+        </nav>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">参数与说明</th><th scope="col">当前生效值</th><th scope="col">编辑值</th></tr></thead>
+            <tbody id="fields"></tbody>
+          </table>
+        </div>
+        <p id="empty" class="empty" hidden>没有匹配的参数</p>
+      </section>
+    </div>
+  </main>
+  <footer class="actions">
+    <div class="frame action-row">
+      <button id="reset" class="secondary" type="button" disabled>撤销未保存改动</button>
+      <button id="apply" class="primary" type="button" disabled>保存并重启</button>
+    </div>
+  </footer>
+  <dialog id="history">
+    <div class="dialog-title">
+      <h2>版本记录</h2>
+      <form method="dialog"><button class="secondary" type="submit">关闭</button></form>
+    </div>
+    <form id="rename-version" class="rename-version" hidden>
+      <label for="version-name">版本名称 <code class="caption" id="rename-revision"></code></label>
+      <input id="version-name" class="version-name-input" type="text" maxlength="60" placeholder="留空则显示版本号">
+      <p id="rename-error" class="caption" role="alert" hidden></p>
+      <div class="version-actions">
+        <button id="cancel-rename" class="secondary" type="button">取消</button>
+        <button id="save-name" class="primary" type="submit">保存名称</button>
+      </div>
+    </form>
+    <div id="versions"></div>
+  </dialog>
+</body>
+</html>

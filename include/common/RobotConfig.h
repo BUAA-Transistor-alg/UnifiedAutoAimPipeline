@@ -735,6 +735,12 @@ public:
     // 懒加载单例：首次调用时经机器配置选择器 config/selector.yaml 定位并读取
     // 当前机器配置文件（config/robots/<active_config>.yaml）。
     static RobotConfig& instance();
+
+    const std::string& sourceYaml() const { return source_yaml_; }
+    void reportStartupReady(const char* process) const;
+
+private:
+    std::string source_yaml_;
 };
 
 #endif // ROBOT_CONFIG_H

@@ -73,6 +73,12 @@ def resolve_machine_config_path():
 
     选择器缺失 / 条目缺失或非法时抛出 RuntimeError。
     """
+    override = os.environ.get("UAP_TUNING_CONFIG")
+    if override is not None:
+        if not os.path.isabs(override) or not os.path.isfile(override):
+            raise RuntimeError("UAP_TUNING_CONFIG 必须指向已存在的绝对路径")
+        return override
+
     selector_path = resolve_path("config/selector.yaml")
     if not os.path.isfile(selector_path):
         raise RuntimeError(f"找不到机器配置选择器: {selector_path}")

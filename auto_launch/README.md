@@ -1,5 +1,19 @@
 # auto_launch — 主程序看门狗 + 开机自启
 
+## 本机 Armor 调参
+
+完成主工程构建后，在项目根目录运行 `python3 auto_launch/armor_tuner.py`，浏览器打开
+`http://127.0.0.1:8765`。页面根据当前机型 YAML 展示 Armor 参数。点击「保存并重启」后，
+`check_robot_config` 用主程序同一套配置解析逻辑校验候选文件。看门狗启动的各进程报告
+实际读取的配置，并在所需进程完成启动后显示「已生效」。
+
+需要在桌面查看检测和跟踪画面时，在看门狗的启动命令中加上 `--output visualize`。
+使用录制视频时，可指定 `--pipeline armor --input video -v <视频路径> --output visualize`。
+
+调参页管理自己启动的看门狗。使用已有的看门狗配置时，同一个配置只运行一个实例。
+如需选择独立的调试机型或启动配置，可用 `--machine-config` 和 `--launch-config`。
+配置版本和启动记录默认保存到 `build/armor-tuner/`。停止调参页会停止它启动的进程组。
+
 让 `unified_auto_aim` 在机器人上「上电即跑、崩溃后自动重启、卡死也能自动重启」。
 
 ```

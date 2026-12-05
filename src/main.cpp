@@ -892,9 +892,7 @@ int main(int argc, char** argv) {
         tcs::RobotController* rc = nullptr;
         std::unique_ptr<OutputContext> ctx;    // 输出上下文（最终传给 IOutputMode::update）
     };
-    // 输出模式阶段：输入缓冲 + 循环线程 + 循环帧率
-    // （云台线程是必建的级联级——可视化级联在其后，启动时无条件创建；
-    //   可视化线程首次开启时创建，随后不销毁）
+    // 云台线程启动时无条件创建，可视化在主线程消费最新请求。
     struct GimbalStage {
         LatestSlot<GimbalRequest> slot;
         std::unique_ptr<std::thread> thread;
@@ -902,8 +900,6 @@ int main(int argc, char** argv) {
     };
     struct VisualizeStage {
         LatestSlot<VisualizeRequest> slot;
-        std::unique_ptr<std::thread> thread;
-        std::atomic<double> fps{0.0};
     };
     LatestSlot<BallisticRequest> ballistic_slot;
     GimbalStage     gimbal_stage;
@@ -915,7 +911,6 @@ int main(int argc, char** argv) {
     std::function<void(PipelineMode)> switchPipeline;
     std::function<void(OutputMode)>  toggleOutput;
     std::function<void()>            ensureGimbalThread;
-    std::function<void()>            ensureVisualizeThread;
 
     // 输出模式查询（线程安全：加锁读 output_modes 快照）
     auto findVisualize = [&]() -> std::shared_ptr<VisualizeOutput> {
@@ -946,15 +941,13 @@ int main(int argc, char** argv) {
         return s.empty() ? "None" : s;
     };
 
-    // 初始输出模式（在 ensureGimbalThread/ensureVisualizeThread 赋值后调用，
-    // 见下方"启动"处；可视化线程首次开启时创建，云台线程启动时已无条件创建）
+    // 在主线程创建初始输出模式及其窗口。
     auto makeOutputs = [&](const OutputConfig& oc) {
         {
             std::lock_guard<std::mutex> lock(output_mtx);
             output_modes.clear();
         }
         if (oc.visualize) {
-            ensureVisualizeThread();   // 首次开启时创建可视化循环线程（随后不销毁）
             auto vis = std::make_shared<VisualizeOutput>(camera_proj);
             vis->setMode(active_pipeline->mode());
             // 初始流水线为 Armor 且可视化开启：打开 XY 平面窗口
@@ -979,7 +972,7 @@ int main(int argc, char** argv) {
         std::cout << "[main] Output modes: " << outputNames() << std::endl;
     };
 
-    // ── 运行时切换接口（API；热键在 visualize 线程的窗口内触发）──
+    // ── 运行时切换接口（由主线程处理窗口热键）──
     // 两条流水线始终构造，切换只交换指针 + 清空状态；推理进程按启动策略处理：
     // 非 lazy 模式推理进程始终存在；lazy 模式（infer_process_lazy=true）由
     // InferProcessManager 按需切换（立即停止不需要的进程，后台启动需要的进程）。
@@ -1037,7 +1030,6 @@ int main(int argc, char** argv) {
         }
         if (add) {
             if (m == OutputMode::VISUALIZE) {
-                ensureVisualizeThread();   // 首次开启时创建可视化循环线程（随后不销毁）
                 auto vis = std::make_shared<VisualizeOutput>(camera_proj);
                 vis->setMode(active_pipeline->mode());
                 // 可视化开启且当前为 Armor 模式：打开 XY 平面窗口
@@ -1362,155 +1354,132 @@ int main(int argc, char** argv) {
         });
     };
 
-    // ── 可视化输出循环线程（模式首次开启时创建，随后不销毁）──
-    // drawOverlay、imshow 与按键读取等窗口相关操作均在本线程；
-    // 无请求时仍持续泵窗口（tryTake 非阻塞），保证按键响应。
-    ensureVisualizeThread = [&]() {
-        if (visualize_stage.thread) return;
-        visualize_stage.thread = std::make_unique<std::thread>([&]() {
-            VisualizationControls controls;
-            controls.open();
-            VisualizeRequest cached;
-            std::shared_ptr<VisualizeOutput> render_owner;
-            FrameRateCounter fps(60);
-            cv::Mat to_show;           // 复用显示缓冲，HUD 不写入缓存帧
-            cv::Mat last_display;      // 最近渲染画面（可视化开启时显示 + 覆盖层）
-            cv::Mat last_raw_frame;    // 最近原始帧（可视化关闭时窗口显示原始画面）
-            PipelineResult::QueueSizes last_qs;
-            while (!t1_done.load(std::memory_order_acquire) && g_running) {
-                // 取可视化缓冲位（非阻塞；窗口泵不因无请求而停顿）
-                VisualizeRequest req;
-                const bool got = visualize_stage.slot.tryTake(req);
-                const std::shared_ptr<VisualizeOutput> vis = findVisualize();
-                const bool owner_changed = render_owner != vis;
-                if (owner_changed) {
-                    if (render_owner) render_owner->closePowerRuneFitWindow();
-                    render_owner = vis;
-                    last_display.release();
-                }
-                if (vis) {
-                    vis->setArmorOptions(controls.options);
-                    vis->setPowerRuneOptions(controls.power_rune);
-                    vis->setCommonOptions(controls.common);
-                }
-                if (got && req.result) {
-                    last_qs = req.result->queue_sizes;
-                    last_raw_frame = req.result->frame;
-                    cached = std::move(req);
-                }
-                PipelineMode current_mode;
-                {
-                    std::lock_guard<std::mutex> lock(pipeline_mtx);
-                    current_mode = active_pipeline->mode();
-                }
-                if (vis) {
-                    const bool fit_active = current_mode == PipelineMode::POWER_RUNE &&
-                                            controls.power_rune.fit_window;
-                    if (!vis->syncPowerRuneFitWindow(fit_active) && fit_active) {
-                        controls.setPowerRuneFitWindow(false);
-                        vis->setPowerRuneOptions(controls.power_rune);
-                    }
-                }
-                const bool matching_frame = cached.result &&
-                    (current_mode == PipelineMode::ARMOR ? cached.result->armor.valid
-                                                       : cached.result->power_rune.valid);
-                if (vis && cached.ctx && matching_frame &&
-                    (got || controls.changed || owner_changed)) {
-                    vis->update(*cached.result, cached.rc, *cached.ctx);
-                    last_display = vis->display();
-                    if (got) {
-                        fps.tick();
-                        visualize_stage.fps.store(fps.fps(), std::memory_order_relaxed);
-                    }
-                }
-                controls.changed = false;
-                controls.show(vis != nullptr, current_mode == PipelineMode::ARMOR);
+    // Qt 的窗口创建、事件处理和销毁都在主线程执行。
+    ensureGimbalThread();
+    makeOutputs(opt.output);
+    VisualizationControls controls;
+    constexpr const char* main_window = "Unified Auto-Aim";
+    if (opt.output.visualize) {
+        cv::namedWindow(main_window, cv::WINDOW_AUTOSIZE);
+        controls.open();
+    }
+    cfg.reportStartupReady("main");
 
-                // 在干净副本上绘制 HUD，避免覆盖层累积到缓存的像素上。
-                const bool vis_active = vis && matching_frame && !last_display.empty();
-                (vis_active ? last_display : last_raw_frame).copyTo(to_show);
-                if (!to_show.empty()) {
-                    if (vis_active) {
-                        // 新构型：窗口帧率行/串口信息块显示大小 yaw 状态（单 yaw 构型传 nullptr）
-                        bsy::RobotState bsy_st = (yaw_mode == YawMode::BIG_SMALL)
-                                                     ? bsyStateSnapshot() : bsy::RobotState{};
-                        drawOverlay(to_show, active_pipeline->name(), outputNames(),
-                                    pipeline_fps.load(std::memory_order_relaxed),
-                                    ballistic_fps.load(std::memory_order_relaxed),
-                                    gimbal_stage.fps.load(std::memory_order_relaxed),
-                                    visualize_stage.fps.load(std::memory_order_relaxed),
-                                    robotControllerPtr(),
-                                    (yaw_mode == YawMode::BIG_SMALL) ? &bsy_st : nullptr,
-                                    vis ? &vis->tree() : nullptr,
-                                    cached.ctx ? &cached.ctx->bsy_sent : nullptr,
-                                    shared_frame_timestamp.load(std::memory_order_acquire),
-                                    last_qs, backlog_delay.extraDelaySeconds(), controls.common);
-                    }
-                    cv::imshow("Unified Auto-Aim", to_show);
-                }
-                int key = cv::waitKey(1) & 0xFF;
-                if (key == 'q' || key == 'Q' || key == 27) {
-                    t1_done.store(true, std::memory_order_release);
-                    break;
-                } else if (key == '1') {
-                    switchPipeline(PipelineMode::ARMOR);
-                } else if (key == '2') {
-                    switchPipeline(PipelineMode::POWER_RUNE);
-                } else if (key == 'n') {
-                    // 全部关闭（窗口保留，仅显示原始画面）
-                    std::shared_ptr<VisualizeOutput> vis_to_close;
-                    {
-                        std::lock_guard<std::mutex> lock(output_mtx);
-                        for (auto& m : output_modes) {
-                            if (m->type() == OutputMode::VISUALIZE) {
-                                vis_to_close = std::static_pointer_cast<VisualizeOutput>(m);
-                            }
-                        }
-                        output_modes.clear();
-                    }
-                    // 可视化全部关闭：同步关闭 Armor XY 平面窗口
-                    if (vis_to_close) {
-                        vis_to_close->closeArmorXYWindow();
-                    }
-                    std::cout << "[main] Output modes: " << outputNames() << std::endl;
-                } else if (key == 'c') {
-                    controls.open();
-                } else if (key == 'v') {
-                    // 开关可视化：关闭后窗口仅显示原始画面，热键始终可用，可随时恢复
-                    toggleOutput(OutputMode::VISUALIZE);
-                } else if (key == 'g') {
-                    toggleOutput(gimbal_mode);
-                }
-                if (!got) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (opt.output.visualize) {
+        VisualizeRequest cached;
+        std::shared_ptr<VisualizeOutput> render_owner;
+        FrameRateCounter fps(60);
+        cv::Mat to_show;           // 复用显示缓冲，HUD 不写入缓存帧
+        cv::Mat last_display;      // 最近渲染画面（可视化开启时显示 + 覆盖层）
+        cv::Mat last_raw_frame;    // 最近原始帧（可视化关闭时窗口显示原始画面）
+        PipelineResult::QueueSizes last_qs;
+        while (!t1_done.load(std::memory_order_acquire) && g_running) {
+            // 非阻塞取帧，等待流水线结果期间仍处理窗口事件。
+            VisualizeRequest req;
+            const bool got = visualize_stage.slot.tryTake(req);
+            const std::shared_ptr<VisualizeOutput> vis = findVisualize();
+            const bool owner_changed = render_owner != vis;
+            if (owner_changed) {
+                if (render_owner) render_owner->closePowerRuneFitWindow();
+                render_owner = vis;
+                last_display.release();
+            }
+            if (vis) {
+                vis->setArmorOptions(controls.options);
+                vis->setPowerRuneOptions(controls.power_rune);
+                vis->setCommonOptions(controls.common);
+            }
+            if (got && req.result) {
+                last_qs = req.result->queue_sizes;
+                last_raw_frame = req.result->frame;
+                cached = std::move(req);
+            }
+            PipelineMode current_mode;
+            {
+                std::lock_guard<std::mutex> lock(pipeline_mtx);
+                current_mode = active_pipeline->mode();
+            }
+            if (vis) {
+                const bool fit_active = current_mode == PipelineMode::POWER_RUNE &&
+                                        controls.power_rune.fit_window;
+                if (!vis->syncPowerRuneFitWindow(fit_active) && fit_active) {
+                    controls.setPowerRuneFitWindow(false);
+                    vis->setPowerRuneOptions(controls.power_rune);
                 }
             }
-            if (render_owner) render_owner->closePowerRuneFitWindow();
-            controls.close();
-        });
-    };
+            const bool matching_frame = cached.result &&
+                (current_mode == PipelineMode::ARMOR ? cached.result->armor.valid
+                                                   : cached.result->power_rune.valid);
+            if (vis && cached.ctx && matching_frame &&
+                (got || controls.changed || owner_changed)) {
+                vis->update(*cached.result, cached.rc, *cached.ctx);
+                last_display = vis->display();
+                if (got) fps.tick();
+            }
+            controls.changed = false;
+            controls.show(vis != nullptr, current_mode == PipelineMode::ARMOR);
 
-    // ── 启动：云台线程是必建的级联级（可视化级联在其后），先无条件创建 ──
-    ensureGimbalThread();
-    // ── 创建初始输出模式（首次开启某模式时创建对应循环线程）──
-    makeOutputs(opt.output);
+            // 在干净副本上绘制 HUD，避免覆盖层累积到缓存的像素上。
+            const bool vis_active = vis && matching_frame && !last_display.empty();
+            (vis_active ? last_display : last_raw_frame).copyTo(to_show);
+            if (!to_show.empty()) {
+                if (vis_active) {
+                    // 新构型：帧率行和串口信息块读取大小 yaw 状态。
+                    bsy::RobotState bsy_st = (yaw_mode == YawMode::BIG_SMALL)
+                                                 ? bsyStateSnapshot() : bsy::RobotState{};
+                    drawOverlay(to_show, active_pipeline->name(), outputNames(),
+                                pipeline_fps.load(std::memory_order_relaxed),
+                                ballistic_fps.load(std::memory_order_relaxed),
+                                gimbal_stage.fps.load(std::memory_order_relaxed),
+                                fps.fps(), robotControllerPtr(),
+                                (yaw_mode == YawMode::BIG_SMALL) ? &bsy_st : nullptr,
+                                &vis->tree(), cached.ctx ? &cached.ctx->bsy_sent : nullptr,
+                                shared_frame_timestamp.load(std::memory_order_acquire),
+                                last_qs, backlog_delay.extraDelaySeconds(), controls.common);
+                }
+                cv::imshow(main_window, to_show);
+            }
+            int key = cv::waitKey(1) & 0xFF;
+            if (key == 'q' || key == 'Q' || key == 27) {
+                t1_done.store(true, std::memory_order_release);
+                break;
+            } else if (key == '1') {
+                switchPipeline(PipelineMode::ARMOR);
+            } else if (key == '2') {
+                switchPipeline(PipelineMode::POWER_RUNE);
+            } else if (key == 'n') {
+                // 全部关闭，主窗口继续显示原始画面。
+                const auto vis_to_close = findVisualize();
+                {
+                    std::lock_guard<std::mutex> lock(output_mtx);
+                    output_modes.clear();
+                }
+                if (vis_to_close) vis_to_close->closeArmorXYWindow();
+                std::cout << "[main] Output modes: " << outputNames() << std::endl;
+            } else if (key == 'c') {
+                controls.open();
+            } else if (key == 'v') {
+                toggleOutput(OutputMode::VISUALIZE);
+            } else if (key == 'g') {
+                toggleOutput(gimbal_mode);
+            }
+            if (!got) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        if (render_owner) render_owner->closePowerRuneFitWindow();
+        controls.close();
+    }
 
     input_thread.join();
     process_thread.join();
 
-    // 停止各阶段循环线程：按数据流上游 → 下游顺序（弹道 → 云台 → 可视化），
-    // 先停上游再停下游；stop() 唤醒阻塞的 take() 使线程退出，随后 join。
-    // 云台线程在启动时无条件创建（必建级联级），可视化线程仅在可视化模式
-    // 开启过时存在。
+    // 依次停止弹道与云台线程。stop() 唤醒阻塞的 take()。
     ballistic_slot.stop();
     ballistic_thread.join();
     if (gimbal_stage.thread) {
         gimbal_stage.slot.stop();
         gimbal_stage.thread->join();
-    }
-    if (visualize_stage.thread) {
-        visualize_stage.slot.stop();
-        visualize_stage.thread->join();
     }
     // 停止电控遥测线程（它只读控制器状态，必须先于控制器析构；空转时也能立即退出）
     telemetry_stop.store(true, std::memory_order_release);

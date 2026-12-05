@@ -493,13 +493,15 @@ class Watchdog:
 
     # ────────────────────────── 子进程 ──────────────────────────
     def spawn(self):
+        from tuning_launch import prepare_child_environment
+
         script = self.cfg.shell_script()
         self.log.info("启动: %s -c %s", self.cfg.shell, shlex.quote(script))
         self.log.debug("工作目录: %s", self.cfg.project_root)
         self.child = subprocess.Popen(
             [self.cfg.shell, "-c", script],
             cwd=self.cfg.project_root,
-            env=self.cfg.child_env(),
+            env=prepare_child_environment(self.cfg.child_env()),
             preexec_fn=os.setsid,   # 自成进程组：重启/退出时可整组 SIGINT→SIGKILL
         )
         self.spawn_time = time.time()

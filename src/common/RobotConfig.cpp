@@ -2,8 +2,13 @@
 #include "common/RobotConfig.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <vector>
+#include <unistd.h>
 
 #include <yaml-cpp/yaml.h>
 
@@ -494,9 +499,14 @@ void parseBigSmallYawParams(const YAML::Node& bs, RobotConfig::BigSmallYawParams
 //   （config/robots/<active_config>.yaml）提供；
 //   缺段或缺字段直接抛出异常（不静默采用默认值）。
 RobotConfig RobotConfig::load(const std::string& yamlPath) {
+    std::ifstream source(yamlPath, std::ios::binary);
+    if (!source) {
+        throw std::runtime_error("RobotConfig: 无法打开配置文件 '" + yamlPath + "'");
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(source)), {});
     YAML::Node root;
     try {
-        root = YAML::LoadFile(yamlPath);
+        root = YAML::Load(bytes);
     } catch (const YAML::Exception& e) {
         throw std::runtime_error("RobotConfig: 读取/解析配置文件失败 '" + yamlPath + "': " + e.what());
     }
@@ -505,6 +515,7 @@ RobotConfig RobotConfig::load(const std::string& yamlPath) {
     }
 
     RobotConfig cfg;
+    cfg.source_yaml_ = bytes;
 
     // ══════════════ common（共用参数） ══════════════
     const YAML::Node& cm = root["common"];
@@ -1126,6 +1137,13 @@ RobotConfig RobotConfig::load(const std::string& yamlPath) {
 //   2) 返回 config/robots/<active_config>.yaml 的绝对路径。
 // 选择器缺失 / 条目缺失或非法时抛出 std::runtime_error。
 std::string resolveMachineConfigPath() {
+    if (const char* override_path = std::getenv("UAP_TUNING_CONFIG")) {
+        const std::filesystem::path path(override_path);
+        if (!path.is_absolute()) {
+            throw std::runtime_error("RobotConfig: UAP_TUNING_CONFIG 必须为绝对路径");
+        }
+        return path.string();
+    }
     const std::string selectorPath = PathResolver::resolvePath("config/selector.yaml");
     YAML::Node selector;
     try {
@@ -1160,4 +1178,19 @@ RobotConfig& RobotConfig::instance() {
     // （config/robots/<active_config>.yaml），规则见 resolveMachineConfigPath()。
     static RobotConfig cfg = load(resolveMachineConfigPath());
     return cfg;
+}
+
+void RobotConfig::reportStartupReady(const char* process) const {
+    const char* directory = std::getenv("UAP_TUNING_READY_DIR");
+    if (!directory) return;
+
+    const auto pid = std::to_string(::getpid());
+    const auto ready = std::filesystem::path(directory) / process;
+    const auto pending = ready.string() + "." + pid + ".tmp";
+    std::ofstream report;
+    report.exceptions(std::ios::failbit | std::ios::badbit);
+    report.open(pending, std::ios::binary);
+    report << pid << '\n' << source_yaml_;
+    report.close();
+    std::filesystem::rename(pending, ready);
 }

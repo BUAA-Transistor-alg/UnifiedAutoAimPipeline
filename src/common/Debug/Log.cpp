@@ -2,10 +2,10 @@
 #include "common/Input/IInputMode.h"
 #include "common/PathResolver.h"
 #include "common/PipelineResult.h"
+#include "common/RobotConfig.h"
 #include "common/Output/OutputContext.h"
 
 #include <nlohmann/json.hpp>
-#include <yaml-cpp/yaml.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -16,7 +16,6 @@
 #include <limits>
 #include <mutex>
 #include <stdexcept>
-#include <sstream>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -440,19 +439,9 @@ Json serialize(const d::ControlData& data) {
 }
 
 d::SessionInfo applicationSessionInfo() {
-    const auto selector = YAML::LoadFile(PathResolver::resolvePath("config/selector.yaml"));
-    const auto name = selector["active_config"].as<std::string>();
-    if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
-        name.find("..") != std::string::npos)
-        throw std::invalid_argument("Log: 机器配置选择器包含无效名称");
-    std::ifstream config;
-    config.exceptions(std::ios::failbit | std::ios::badbit);
-    config.open(PathResolver::resolvePath("config/robots/" + name + ".yaml"));
-    std::ostringstream snapshot;
-    snapshot << config.rdbuf();
     d::SessionInfo info;
     info.output_directory = PathResolver::resolvePath("logs");
-    info.effective_config_yaml = snapshot.str();
+    info.effective_config_yaml = RobotConfig::instance().sourceYaml();
     info.build_id = std::string("UnifiedAutoAimPipeline ") + __DATE__ + " " + __TIME__;
 #ifdef IS_INFANTRY_2
     info.infantry2_imu_compensation_enabled = static_cast<bool>(IS_INFANTRY_2);
