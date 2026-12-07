@@ -131,25 +131,35 @@ public:
     struct RobotControllerParams {
         bool   sequenceMode;     // 序列输入模式
         bool   yawTorqueOnlyMode; // 仅力矩控制模式（yaw_torque_only_mode 开关）：
-                                  // true 时 MCU 仅接收 yaw 力矩控制（不再发送角度/速度目标），
-                                  // false 时正常发送角度/速度目标（见 McuMpcController::set）
+                                  // true 时 MCU 采用 yaw 力矩，报文保留位置/速度预测字段。
         double dtControl;        // 控制周期（秒）
         int    mpcPredN;         // MPC 预测步数
-        double J;                // yaw 轴转动惯量
-        double tauC;             // 库仑摩擦
-        double b;                // 粘滞摩擦系数
-        double tauD;             // 常数扰动
         double maxTorque;        // 最大力矩（N·m）
         double maxTorqueRate;    // 最大力矩变化率（N·m/s）
         double Q;                // MPC 状态代价
         double R;                // MPC 控制代价
         double Rd;               // MPC 控制变化率代价
         int    maxIter;          // MPC 迭代上限
-        double integralGain;     // yaw 力矩积分补偿比例系数
+        double integralGain;     // 附加扰动力矩估计的过程噪声尺度
         double smoothEps;        // 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，
-                                 // 很小的正数，子模组默认 1e-6；|err| ≫ √a 时 ≈ |err|，
+                                 // 很小的正数，子模组默认 1e-4；|err| ≫ √a 时 ≈ |err|，
                                  // err = 0 附近连续可导）
-        // ── MCU 数据线性映射标定参数（tcs::McuDataPreprocessor::LinearParams，当前标定默认值）──
+        // ── 双惯量模型：电机侧、头部侧与弹性传动 ──
+        struct TwoInertiaParams {
+            double motorInertia;          // 电机侧等效转动惯量
+            double headInertia;           // 头部侧转动惯量
+            double stiffness, damping;    // 传动扭转刚度与阻尼
+            double motorViscous, headViscous;
+            double motorCoulomb, headCoulomb;
+            double constantTorque;        // 辨识常数力矩
+            double inputDelay;            // 指令输入延迟，秒
+            double initialGyroBias;       // gyro 偏置初值，rad/s
+            double velocityWeight;        // 头部速度跟踪代价
+            double relativeVelocityWeight;// 两侧相对速度代价
+            double twistWeight;           // 传动扭转角代价
+            double observationTimeout;    // 接收观测超时，秒
+        } twoInertia;
+        // ── MCU 数据线性映射标定参数 ──
         double sendPitchScale;   // imu_euler_pitch → pitch_target_angle（发送）
         double sendPitchOffset;  // 发送偏移
         double recvPitchScale;   // mcu_pitch_angle → imu_euler_pitch（接收）

@@ -694,8 +694,14 @@ int main(int argc, char** argv) {
         }
         if (robot_controller) return;
         const auto& rp = cfg.common.singleYawRobotController();
+        const auto& model = rp.twoInertia;
+        const tcs::MPCController::Parameters parameters{
+            model.motorInertia, model.headInertia, model.stiffness, model.damping,
+            model.motorViscous, model.headViscous, model.motorCoulomb, model.headCoulomb,
+            model.constantTorque, model.inputDelay, model.initialGyroBias,
+            model.velocityWeight, model.relativeVelocityWeight, model.twistWeight, model.observationTimeout};
         robot_controller = std::make_unique<tcs::RobotController>(
-            rp.dtControl, rp.mpcPredN, rp.J, rp.tauC, rp.b, rp.tauD,
+            rp.dtControl, rp.mpcPredN,
             rp.maxTorque, rp.maxTorqueRate, rp.Q, rp.R, rp.Rd, rp.maxIter,
             rp.integralGain,
             /*mpc_loop_period=*/rp.dtControl,   // MPC 后台循环周期与 dt_control 相同
@@ -703,7 +709,7 @@ int main(int argc, char** argv) {
                 rp.sendPitchScale, rp.sendPitchOffset,
                 rp.recvPitchScale, rp.recvPitchOffset},
             rp.sequenceMode,
-            /*smooth_eps=*/rp.smoothEps);
+            /*smooth_eps=*/rp.smoothEps, parameters);
         Log::instance().recordControlData(*robot_controller);
         Log::instance().recordMcuData(*robot_controller);
         Log::instance().recordImuData(*robot_controller);

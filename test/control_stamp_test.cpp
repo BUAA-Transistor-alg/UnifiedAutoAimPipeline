@@ -27,7 +27,7 @@ tcs::McuMpcController::State waitFor(tcs::McuMpcController& controller, Predicat
 
 int main() {
     // 运行实际控制器后台循环检查参考消费及编号；通信接口为空，不进行设备发送或反馈求解。
-    tcs::McuMpcController controller(nullptr, 0.01, 3, 0.1, 0, 0, 0,
+    tcs::McuMpcController controller(nullptr, 0.01, 3,
                                      1, 10, 1, 1, 1, 5, 0, 0.002);
     check(!controller.state().stamp.control_tick_id, "未运行时出现了控制周期编号");
     check(controller.takeControlRecords().records.empty(), "未运行时出现了调试记录");
@@ -118,7 +118,7 @@ int main() {
     controller.stop();
     check(!controller.takeControlRecords().records.empty(), "重新开启后没有产生调试记录");
 
-    tcs::McuMpcController bounded(nullptr, 0.01, 3, 0.1, 0, 0, 0,
+    tcs::McuMpcController bounded(nullptr, 0.01, 3,
                                   1, 10, 1, 1, 1, 5, 0, 0.000001);
     bounded.start();
     waitFor(bounded, [](const auto& stamp) { return stamp.control_tick_id.has_value(); });

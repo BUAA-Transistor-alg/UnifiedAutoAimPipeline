@@ -64,7 +64,7 @@ void checkControlAdapter(const fs::path& root, Log& log, d::SessionInfo info) {
     info.output_directory = root / "control_adapter";
     log.startSession(info);
     // 实际后台控制线程提供记录；未连接通信设备，不产生设备反馈或发送确认。
-    tcs::McuMpcController controller(nullptr, 0.01, 3, 0.1, 0, 0, 0,
+    tcs::McuMpcController controller(nullptr, 0.01, 3,
                                      1, 10, 1, 1, 1, 5, 0, 0.002);
     log.recordControlData(controller);
     controller.set(true, false, std::vector<double>{0.1, 0.2, 0.3}, {0.125}, {false}, false, 42, 72);
@@ -479,7 +479,7 @@ int main(int argc, char** argv) {
         check(expected_config == saved_config, "自动会话配置快照不符");
         const auto metadata = readJson(created.front() / "session.json");
         check(metadata.at("status") == "complete", "自动会话没有完整关闭");
-        check(metadata.at("infantry2_imu_compensation_enabled") == static_cast<bool>(IS_INFANTRY_2),
+        check(metadata.at("infantry2_imu_compensation_enabled") == true,
               "自动会话的构建补偿标记不符");
         std::cout << "输入接口自动创建会话及配置快照检查通过：" << created.front() << '\n';
         return 0;

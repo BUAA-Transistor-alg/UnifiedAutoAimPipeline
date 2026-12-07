@@ -148,23 +148,36 @@ common:
         yaw_torque_only_mode: true # 仅力矩控制模式（false=正常发送角度/速度目标；true=仅发送 yaw 力矩控制，用于调参/测试）
         dt_control: 0.01            # 控制周期（秒，100Hz）
         mpc_pred_n: 20              # MPC 预测步数
-        J: 0.016541                 # yaw 轴转动惯量
-        tau_c: 0.097297             # 库仑摩擦
-        b: 0.0321                   # 粘滞摩擦系数
-        tau_d: 0.0                  # 常数扰动
         max_torque: 1.0             # 最大力矩（N·m）
         max_torque_rate: 40.0       # 最大力矩变化率（N·m/s）
-        Q: 1.0                      # MPC 状态代价
-        R: 0.01                     # MPC 控制代价
-        Rd: 1.0                     # MPC 控制变化率代价
+        Q: 5.0                      # 头部位置跟踪代价
+        R: 0.05                     # 力矩代价
+        Rd: 0.1                     # 相邻控制周期的力矩变化代价
         max_iter: 30                # MPC 迭代上限
-        integral_gain: 1.0         # yaw 力矩积分补偿比例系数
-        smooth_eps: 1e-6           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，很小的正数）
-        # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams，当前标定默认值）──
-        send_pitch_scale: -19.555727    # imu_euler_pitch → pitch_target_angle（发送）
-        send_pitch_offset: 11.279951    # 发送偏移
-        recv_pitch_scale: -1.141029     # mcu_pitch_angle → imu_euler_pitch（接收）
-        recv_pitch_offset: 0.729111   # 接收偏移
+        integral_gain: 0.01         # 附加扰动力矩估计的过程噪声尺度
+        smooth_eps: 1.0e-4          # 头部位置误差平滑常数，代价 = Q*sqrt(err²+a)
+        # ── 双惯量弹性传动模型：角度折算到编码器输出轴 ──
+        two_inertia:
+          motor_inertia: 0.0003368463650464145 # 电机侧等效转动惯量
+          head_inertia: 0.00404806456542336    # 头部侧转动惯量
+          stiffness: 5.907355477778722        # 传动扭转刚度
+          damping: 0.06573253807219884         # 传动相对速度阻尼
+          motor_viscous: 0.0010575488909165386 # 电机侧粘滞摩擦
+          head_viscous: 2.4270527145653777e-13 # 头部侧粘滞摩擦
+          motor_coulomb: 0.012772089259408804  # 电机侧库仑摩擦
+          head_coulomb: 0.002402237953099743   # 头部侧库仑摩擦
+          constant_torque: -0.00016393048494164894 # 辨识常数力矩
+          input_delay_s: 0.030 # 指令输入延迟，秒
+          initial_gyro_bias: 0.0006896041577434441 # gyro 角速度偏置初值，rad/s
+          velocity_weight: 0.02              # 头部速度跟踪代价
+          relative_velocity_weight: 0.05     # 两侧相对速度代价
+          twist_weight: 0.1                  # 传动扭转角代价
+          observation_timeout_s: 0.05        # MCU/IMU 观测超时，秒
+        # ── MCU 数据线性映射标定参数 ──
+        send_pitch_scale: 23.892378  # pitch 关节角 → 电控目标（发送）
+        send_pitch_offset: 28.887766
+        recv_pitch_scale: 0.043528   # 电控 pitch 测量 → pitch 关节角（接收）
+        recv_pitch_offset: -1.200446
 
   # ── 云台解算参数 ──
   # 注：弹速不在此段，见文件末尾顶层 mcu_telemetry 段（初始值 + 更新开关）。

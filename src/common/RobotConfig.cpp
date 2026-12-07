@@ -239,10 +239,6 @@ void parseSingleYawBranch(const YAML::Node& node, RobotConfig::BigSmallYawParams
     k.yawTorqueOnlyMode   = requireScalar<bool>(rc, "yaw_torque_only_mode", R);
     k.dtControl           = requireScalar<double>(rc, "dt_control", R);
     k.mpcPredN            = requireScalar<int>(rc, "mpc_pred_n", R);
-    k.J                   = requireScalar<double>(rc, "J", R);
-    k.tauC                = requireScalar<double>(rc, "tau_c", R);
-    k.b                   = requireScalar<double>(rc, "b", R);
-    k.tauD                = requireScalar<double>(rc, "tau_d", R);
     k.maxTorque           = requireScalar<double>(rc, "max_torque", R);
     k.maxTorqueRate       = requireScalar<double>(rc, "max_torque_rate", R);
     k.Q                   = requireScalar<double>(rc, "Q", R);
@@ -251,6 +247,35 @@ void parseSingleYawBranch(const YAML::Node& node, RobotConfig::BigSmallYawParams
     k.maxIter             = requireScalar<int>(rc, "max_iter", R);
     k.integralGain        = requireScalar<double>(rc, "integral_gain", R);
     k.smoothEps           = requireScalar<double>(rc, "smooth_eps", R);
+    const auto model = rc["two_inertia"];
+    const std::string M = R + ".two_inertia";
+    if (!model || !model.IsMap()) throw std::runtime_error("RobotConfig: 缺少 '" + M + "' 配置段");
+    if (!k.yawTorqueOnlyMode) throw std::runtime_error("RobotConfig: 双惯量 MPC 需要开启 yaw_torque_only_mode");
+    auto& p = k.twoInertia;
+    p.motorInertia = requireScalar<double>(model, "motor_inertia", M);
+    p.headInertia = requireScalar<double>(model, "head_inertia", M);
+    p.stiffness = requireScalar<double>(model, "stiffness", M);
+    p.damping = requireScalar<double>(model, "damping", M);
+    p.motorViscous = requireScalar<double>(model, "motor_viscous", M);
+    p.headViscous = requireScalar<double>(model, "head_viscous", M);
+    p.motorCoulomb = requireScalar<double>(model, "motor_coulomb", M);
+    p.headCoulomb = requireScalar<double>(model, "head_coulomb", M);
+    p.constantTorque = requireScalar<double>(model, "constant_torque", M);
+    p.inputDelay = requireScalar<double>(model, "input_delay_s", M);
+    p.initialGyroBias = requireScalar<double>(model, "initial_gyro_bias", M);
+    p.velocityWeight = requireScalar<double>(model, "velocity_weight", M);
+    p.relativeVelocityWeight = requireScalar<double>(model, "relative_velocity_weight", M);
+    p.twistWeight = requireScalar<double>(model, "twist_weight", M);
+    p.observationTimeout = requireScalar<double>(model, "observation_timeout_s", M);
+    for (double value : {p.motorInertia, p.headInertia, p.stiffness, p.damping, p.motorViscous,
+        p.headViscous, p.motorCoulomb, p.headCoulomb, p.constantTorque, p.inputDelay,
+        p.initialGyroBias, p.velocityWeight, p.relativeVelocityWeight, p.twistWeight, p.observationTimeout})
+        if (!std::isfinite(value)) throw std::runtime_error("RobotConfig: 双惯量参数必须有限");
+    if (p.motorInertia <= 0 || p.headInertia <= 0 || p.stiffness <= 0 || p.damping < 0 ||
+        p.motorViscous < 0 || p.headViscous < 0 || p.motorCoulomb < 0 || p.headCoulomb < 0 ||
+        p.inputDelay < 0 || p.inputDelay > .05 || p.velocityWeight < 0 || p.relativeVelocityWeight < 0 ||
+        p.twistWeight < 0 || p.observationTimeout <= 0)
+        throw std::runtime_error("RobotConfig: 双惯量参数范围无效");
     k.sendPitchScale      = requireScalar<double>(rc, "send_pitch_scale", R);
     k.sendPitchOffset     = requireScalar<double>(rc, "send_pitch_offset", R);
     k.recvPitchScale      = requireScalar<double>(rc, "recv_pitch_scale", R);

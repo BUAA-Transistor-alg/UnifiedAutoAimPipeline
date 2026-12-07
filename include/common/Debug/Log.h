@@ -284,7 +284,7 @@ struct SessionInfo {
     std::string effective_config_yaml;
     /// 本次运行程序的构建标识。
     std::string build_id;
-    /// 本次构建是否开启 IS_INFANTRY_2 安装补偿；未知时使用 nullopt。
+    /// 本次会话是否使用 Infantry2 IMU 安装补偿；未知时使用 nullopt。
     std::optional<bool> infantry2_imu_compensation_enabled;
 };
 

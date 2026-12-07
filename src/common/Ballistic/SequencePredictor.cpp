@@ -202,6 +202,10 @@ SequencePredictor::Result SequencePredictor::predict(const tcs::RobotController:
                                            const std::chrono::steady_clock::time_point& timestamp,
                                            double bullet_velocity)
 {
+    if (!st.strict.mcu_at_imu) {
+        invalidate();
+        return {};
+    }
     return predictImpl(snapshotFromSingle(st, bullet_velocity), predictor, timestamp);
 }
 
@@ -231,8 +235,7 @@ SequencePredictor::snapshotFromSingle(const tcs::RobotController::State& st,
     in.info.chassis_roll  = st.strict.chassis_roll;
     in.bullet_velocity     = bullet_velocity;
     in.auto_aim_switch     = (st.mcu.auto_aim_switch == 1);
-    // 底盘 yaw 修正项（原式：imu_euler_yaw − yaw_pos）
-    in.chassis_yaw_correction = st.strict.imu_euler_yaw - st.strict.yaw_pos;
+    in.chassis_yaw_correction = st.strict.chassis_yaw;
     return in;
 }
 

@@ -454,9 +454,7 @@ d::SessionInfo applicationSessionInfo() {
     info.output_directory = PathResolver::resolvePath("logs");
     info.effective_config_yaml = snapshot.str();
     info.build_id = std::string("UnifiedAutoAimPipeline ") + __DATE__ + " " + __TIME__;
-#ifdef IS_INFANTRY_2
-    info.infantry2_imu_compensation_enabled = static_cast<bool>(IS_INFANTRY_2);
-#endif
+    info.infantry2_imu_compensation_enabled = true;
     return info;
 }
 

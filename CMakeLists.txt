@@ -191,7 +191,6 @@ add_executable(diagnostic_log_test EXCLUDE_FROM_ALL
 target_include_directories(diagnostic_log_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
 target_link_libraries(diagnostic_log_test PRIVATE Threads::Threads ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS}
     tcs::robot_comm_c tcbs)
-target_compile_definitions(diagnostic_log_test PRIVATE IS_INFANTRY_2=$<BOOL:${IS_INFANTRY_2}>)
 
 # 使用实际单 yaw 后台循环检查控制周期及参考关联，不连接通信设备。
 add_executable(control_stamp_test EXCLUDE_FROM_ALL test/control_stamp_test.cpp)
