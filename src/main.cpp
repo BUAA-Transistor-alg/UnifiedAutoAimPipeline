@@ -703,7 +703,10 @@ int main(int argc, char** argv) {
                 rp.sendPitchScale, rp.sendPitchOffset,
                 rp.recvPitchScale, rp.recvPitchOffset},
             rp.sequenceMode,
-            /*smooth_eps=*/rp.smoothEps);
+            /*smooth_eps=*/rp.smoothEps,
+            /*feedback_delay_s=*/0.0,
+            /*velocity_residual_scale=*/0.0,
+            /*imu_mount_flip=*/rp.imuMountFlip);
         Log::instance().recordControlData(*robot_controller);
         Log::instance().recordMcuData(*robot_controller);
         Log::instance().recordImuData(*robot_controller);

@@ -1,7 +1,7 @@
 [submodule "sub_module/TorqueController"]
 	path = sub_module/TorqueController
 	url = https://github.com/BUAA-Transistor-alg/TorqueController.git
-	branch = main
+	branch = feature/runtime-imu-mount-flip
 	
 [submodule "sub_module/TorqueControllerForBigSmallYaw_v2"]
 	path = sub_module/TorqueControllerForBigSmallYaw_v2

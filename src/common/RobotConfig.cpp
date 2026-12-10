@@ -251,6 +251,7 @@ void parseSingleYawBranch(const YAML::Node& node, RobotConfig::BigSmallYawParams
     k.maxIter             = requireScalar<int>(rc, "max_iter", R);
     k.integralGain        = requireScalar<double>(rc, "integral_gain", R);
     k.smoothEps           = requireScalar<double>(rc, "smooth_eps", R);
+    k.imuMountFlip        = requireScalar<bool>(rc, "imu_mount_flip", R);
     k.sendPitchScale      = requireScalar<double>(rc, "send_pitch_scale", R);
     k.sendPitchOffset     = requireScalar<double>(rc, "send_pitch_offset", R);
     k.recvPitchScale      = requireScalar<double>(rc, "recv_pitch_scale", R);

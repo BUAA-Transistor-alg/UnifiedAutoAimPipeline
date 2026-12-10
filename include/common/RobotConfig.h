@@ -149,6 +149,9 @@ public:
         double smoothEps;        // 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，
                                  // 很小的正数，子模组默认 1e-6；|err| ≫ √a 时 ≈ |err|，
                                  // err = 0 附近连续可导）
+        bool   imuMountFlip;     // IMU 是否绕 Y 轴旋转 180° 反装（true = 反装，启用
+                                 // 运行时安装补偿；false = 标准安装）。补偿在 IMU 接收
+                                 // 回调内完成，融合与对外数据均为补偿后的坐标系。
         // ── MCU 数据线性映射标定参数（tcs::McuDataPreprocessor::LinearParams，当前标定默认值）──
         double sendPitchScale;   // imu_euler_pitch → pitch_target_angle（发送）
         double sendPitchOffset;  // 发送偏移

@@ -110,7 +110,7 @@ else
     echo "[2/3] 同步子模组（$SUBMODULE_MODE）..."
     git submodule sync --recursive >/dev/null
     if [[ "$SUBMODULE_MODE" == "remote" ]]; then
-        # 跟随 .gitmodules 中配置的 branch（分支=main）拉取各自最新提交
+        # 跟随 .gitmodules 中各自配置的 branch 拉取最新提交
         git submodule update --init --recursive --remote
     else
         # 检出当前主仓库提交所记录的固定版本

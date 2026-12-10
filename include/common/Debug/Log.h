@@ -284,8 +284,10 @@ struct SessionInfo {
     std::string effective_config_yaml;
     /// 本次运行程序的构建标识。
     std::string build_id;
-    /// 本次构建是否开启 IS_INFANTRY_2 安装补偿；未知时使用 nullopt。
-    std::optional<bool> infantry2_imu_compensation_enabled;
+    /// 单 yaw 构型下本次运行生效的 IMU 反装补偿开关（config:
+    /// common.big_small_yaw.single.robot_controller.imu_mount_flip）；
+    /// 大/小 yaw 构型没有该参数时使用 nullopt。
+    std::optional<bool> imu_mount_flip;
 };
 
 } // namespace diagnostics

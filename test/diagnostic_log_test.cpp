@@ -3,6 +3,7 @@
 #include "common/PathResolver.h"
 #include "common/PipelineResult.h"
 #include "common/Output/OutputContext.h"
+#include "common/RobotConfig.h"
 #include "tcs/communication/ImuMountCompensation.h"
 
 #include <nlohmann/json.hpp>
@@ -312,7 +313,7 @@ void checkMcuInputAssociation(const fs::path& root, Log& log, d::TimePoint now, 
     log.finishSession();
     const auto session = sessionDirectory(info.output_directory);
     const auto metadata = readJson(session / "session.json");
-    check(metadata.at("schema_version") == 3 && metadata.at("mcu_dropped_records") == 0,
+    check(metadata.at("schema_version") == 4 && metadata.at("mcu_dropped_records") == 0,
           "MCU 会话版本或丢失统计错误");
     check(fs::exists(session / "mcu.jsonl") == log.enabled(d::Stage::Mcu), "MCU 独立开关与文件不符");
     check(metadata.at("records").at("mcu").at("written") == (log.enabled(d::Stage::Mcu) ? 2 : 0),
@@ -359,7 +360,7 @@ void checkImuInputAssociation(const fs::path& root, Log& log, d::TimePoint now, 
     p.ax = .125f; p.ay = .25f; p.az = 9.75f;
     p.euler_yaw = 1.25; p.euler_pitch = -.125; p.euler_roll = 3;
     p.dt_one_tenth_ms = 10;
-    first.sample.compensated_packet = tcs::compensateImuMount(p);
+    first.sample.compensated_packet = tcs::compensateImuMount(p, false);
     log.recordImuData(first);
     ExtraInputInfo pose;
     pose.fillCurrentPackZeros(YawMode::SINGLE);
@@ -479,8 +480,14 @@ int main(int argc, char** argv) {
         check(expected_config == saved_config, "自动会话配置快照不符");
         const auto metadata = readJson(created.front() / "session.json");
         check(metadata.at("status") == "complete", "自动会话没有完整关闭");
-        check(metadata.at("infantry2_imu_compensation_enabled") == static_cast<bool>(IS_INFANTRY_2),
-              "自动会话的构建补偿标记不符");
+        const RobotConfig config = RobotConfig::load(config_path);
+        std::optional<bool> expected_flip;
+        if (config.common.bigSmallYaw.mode == YawMode::SINGLE)
+            expected_flip = config.common.singleYawRobotController().imuMountFlip;
+        std::optional<bool> recorded_flip;
+        if (metadata.contains("imu_mount_flip"))
+            recorded_flip = metadata.at("imu_mount_flip").get<bool>();
+        check(recorded_flip == expected_flip, "自动会话的 IMU 反装补偿标记不符");
         std::cout << "输入接口自动创建会话及配置快照检查通过：" << created.front() << '\n';
         return 0;
     }
@@ -591,7 +598,7 @@ int main(int argc, char** argv) {
     const auto session = sessionDirectory(info.output_directory);
     const auto metadata = readJson(session / "session.json");
     check(metadata.at("status") == "complete", "没有记录会话完整结束状态");
-    check(metadata.at("infantry2_imu_compensation_enabled") == false, "丢失了可选布尔值 false");
+    check(metadata.at("imu_mount_flip") == false, "丢失了可选布尔值 false");
     const std::array<const char*, 5> names{"input", "perception", "tracking", "predict", "control"};
     const std::array<std::uint64_t, 5> expected{1, 1, 1, 1, 601};
     for (std::size_t i = 0; i < names.size(); ++i) {

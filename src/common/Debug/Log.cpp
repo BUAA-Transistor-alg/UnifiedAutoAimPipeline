@@ -1,5 +1,6 @@
 #include "common/Debug/Log.h"
 #include "common/Input/IInputMode.h"
+#include "common/RobotConfig.h"
 #include "common/PathResolver.h"
 #include "common/PipelineResult.h"
 #include "common/Output/OutputContext.h"
@@ -454,9 +455,9 @@ d::SessionInfo applicationSessionInfo() {
     info.output_directory = PathResolver::resolvePath("logs");
     info.effective_config_yaml = snapshot.str();
     info.build_id = std::string("UnifiedAutoAimPipeline ") + __DATE__ + " " + __TIME__;
-#ifdef IS_INFANTRY_2
-    info.infantry2_imu_compensation_enabled = static_cast<bool>(IS_INFANTRY_2);
-#endif
+    const RobotConfig& robot_config = RobotConfig::instance();
+    if (robot_config.common.bigSmallYaw.mode == YawMode::SINGLE)
+        info.imu_mount_flip = robot_config.common.singleYawRobotController().imuMountFlip;
     return info;
 }
 
@@ -587,11 +588,11 @@ void Log::startSession(const SessionInfo& info) {
     state.written.fill(0);
     state.queued_bytes = 0;
     state.stopping = false;
-    state.metadata = Json{{"schema_version", 3}, {"build_id", info.build_id},
+    state.metadata = Json{{"schema_version", 4}, {"build_id", info.build_id},
                           {"created_at_unix_ns", wall_ns}, {"clock", "steady_clock"},
                           {"timestamp_unit", "ns"}, {"queue_capacity", kQueueCapacity},
                           {"queue_bytes", kQueueBytes}};
-    putOptional(state.metadata, "infantry2_imu_compensation_enabled", info.infantry2_imu_compensation_enabled);
+    putOptional(state.metadata, "imu_mount_flip", info.imu_mount_flip);
     for (std::size_t i = 0; i < kStages.size(); ++i) {
         state.metadata["stages"][kStageNames[i]] = kStages[i];
         if (!kStages[i]) continue;
