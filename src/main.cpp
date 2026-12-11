@@ -701,12 +701,15 @@ int main(int argc, char** argv) {
             /*mpc_loop_period=*/rp.dtControl,   // MPC 后台循环周期与 dt_control 相同
             tcs::McuDataPreprocessor::LinearParams{
                 rp.sendPitchScale, rp.sendPitchOffset,
-                rp.recvPitchScale, rp.recvPitchOffset},
+                rp.recvPitchScale, rp.recvPitchOffset,
+                rp.yawScale, rp.yawUnwrapEnabled},
             rp.sequenceMode,
             /*smooth_eps=*/rp.smoothEps,
             /*feedback_delay_s=*/0.0,
             /*velocity_residual_scale=*/0.0,
-            /*imu_mount_flip=*/rp.imuMountFlip);
+            /*imu_mount_flip=*/rp.imuMountFlip,
+            tcs::McuDataPreprocessor::PitchLimitParams{
+                rp.pitchLimitEnabled, rp.pitchLimitMin, rp.pitchLimitMax});
         Log::instance().recordControlData(*robot_controller);
         Log::instance().recordMcuData(*robot_controller);
         Log::instance().recordImuData(*robot_controller);

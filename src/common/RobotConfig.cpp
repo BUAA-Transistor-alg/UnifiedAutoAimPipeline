@@ -2,6 +2,7 @@
 #include "common/RobotConfig.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <vector>
 
@@ -256,6 +257,22 @@ void parseSingleYawBranch(const YAML::Node& node, RobotConfig::BigSmallYawParams
     k.sendPitchOffset     = requireScalar<double>(rc, "send_pitch_offset", R);
     k.recvPitchScale      = requireScalar<double>(rc, "recv_pitch_scale", R);
     k.recvPitchOffset     = requireScalar<double>(rc, "recv_pitch_offset", R);
+    // ── MCU yaw 数据映射（同属 McuDataPreprocessor::LinearParams）──
+    k.yawScale            = requireScalar<double>(rc, "yaw_scale", R);
+    k.yawUnwrapEnabled    = requireScalar<bool>(rc, "yaw_unwrap_enabled", R);
+    // ── pitch 输出限幅（McuDataPreprocessor::PitchLimitParams）──
+    const YAML::Node& pl = rc["pitch_limit"];
+    if (!pl || !pl.IsMap())
+        throw std::runtime_error("RobotConfig: 缺少 '" + R + ".pitch_limit' 配置段");
+    const std::string P = R + ".pitch_limit";
+    k.pitchLimitEnabled   = requireScalar<bool>(pl, "enabled", P);
+    k.pitchLimitMin       = requireScalar<double>(pl, "min", P);
+    k.pitchLimitMax       = requireScalar<double>(pl, "max", P);
+    if (!std::isfinite(k.yawScale) || k.yawScale == 0.0)
+        throw std::runtime_error("RobotConfig: '" + R + ".yaw_scale' 必须为非零有限值");
+    if (!std::isfinite(k.pitchLimitMin) || !std::isfinite(k.pitchLimitMax) ||
+        k.pitchLimitMin > k.pitchLimitMax)
+        throw std::runtime_error("RobotConfig: '" + P + "' 的 min / max 必须为有限值且 min <= max");
     if (k.dtControl <= 0.0)
         throw std::runtime_error("RobotConfig: '" + R + ".dt_control' 必须 > 0");
     if (k.mpcPredN < 1)

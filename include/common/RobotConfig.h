@@ -157,6 +157,16 @@ public:
         double sendPitchOffset;  // 发送偏移
         double recvPitchScale;   // mcu_pitch_angle → imu_euler_pitch（接收）
         double recvPitchOffset;  // 接收偏移
+        double yawScale;         // mcu yaw_angle 原始值 → rad 的缩放系数
+                                 // （子模组默认 2π/8192 ≈ 7.669904e-4；旧子模组为原始值直通）
+        bool   yawUnwrapEnabled; // true：把单圈 yaw_angle 解卷绕为连续多圈值；
+                                 // false：单圈值直通
+        // ── pitch 输出限幅（tcs::McuDataPreprocessor::PitchLimitParams）──
+        // processSend 先按 send_pitch_scale/offset 线性映射，enabled = true 时再把
+        // 映射后的 pitch_target_angle clamp 到 [min, max]（弧度）。
+        bool   pitchLimitEnabled; // 是否启用 pitch 输出限幅
+        double pitchLimitMin;    // 限幅下限（弧度，仅 enabled = true 时生效）
+        double pitchLimitMax;    // 限幅上限（弧度，仅 enabled = true 时生效）
     };
 
     // 预测序列参数（序列输入模式：预测序列生成与消费）

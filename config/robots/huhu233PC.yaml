@@ -165,6 +165,18 @@ common:
         send_pitch_offset: 0.475049    # 发送偏移
         recv_pitch_scale: 1.122635     # mcu_pitch_angle → imu_euler_pitch（接收）
         recv_pitch_offset: -0.170755   # 接收偏移
+        # ── MCU yaw 数据映射（McuDataPreprocessor::LinearParams 的 yaw 字段）──
+        # yaw_angle = yaw_scale × MCU 原始值；yaw_unwrap_enabled = true 时再把单圈值
+        # 解卷绕为连续多圈值（要求相邻两帧角度变化小于 π）。
+        yaw_scale: 1.0             # mcu yaw_angle → rad 缩放系数（旧子模组为原始值直通，故先填 1.0）
+        yaw_unwrap_enabled: false  # 单圈 yaw_angle 解卷绕为连续多圈值
+        # ── pitch 输出限幅（McuDataPreprocessor::PitchLimitParams）──
+        # processSend 先按 send_pitch_scale / send_pitch_offset 线性映射，enabled = true
+        # 时再把映射后的 pitch_target_angle clamp 到 [min, max]（弧度）。
+        pitch_limit:
+          enabled: false          # 是否启用限幅
+          min: -1.1               # 限幅下限（弧度，仅 enabled = true 时生效）
+          max: 0.0                # 限幅上限（弧度，仅 enabled = true 时生效）
 
   # ── 云台解算参数 ──
   # 注：弹速不在此段，见文件末尾顶层 mcu_telemetry 段（初始值 + 更新开关）。
