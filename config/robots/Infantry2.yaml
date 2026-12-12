@@ -74,7 +74,7 @@ common:
       # 后台线程持续采样 RobotController::getState() 并维护延迟队列，返回给流水线的
       # extra_info 为相对当前时刻 extra_info_delay 前的队头数据（0.0 = 最新状态）
       extra_info_delay: 0.016708
-      device_ip: "192.168.10.10"    # 相机设备 IP
+      device_ip: "192.168.10.2"    # 相机设备 IP
       net_ip: "192.168.10.25"       # 本机网口 IP
       exposure: 2000.0              # 曝光时间（微秒）
       gain: 16.0                    # 增益
