@@ -45,6 +45,7 @@ ArmorRoi::Planner::Params makeRoiParams(const RobotConfig& cfg,
     const RobotConfig::ArmorParams::RoiParams& r = cfg.armor.roi;
     p.enabled          = r.enabled;
     p.targetSpanM      = r.targetSpanM;
+    p.targetMinRoiShortSidePx = r.targetMinRoiShortSidePx;
     p.monitorInterval  = r.monitorInterval;
     p.fullFrameHoldSec = r.fullFrameHoldSec;
     p.scanInterval     = r.scanInterval;
@@ -180,6 +181,7 @@ ArmorPipeline::ArmorPipeline(const std::array<int, NUM_QUEUES>& queue_max_sizes,
         const RobotConfig::ArmorParams::RoiParams& roi = cfg.armor.roi;
         std::cout << "    Adaptive ROI: " << (roi.enabled ? "on" : "off")
                   << " (target_span=" << roi.targetSpanM << "m"
+                  << ", target_min_roi=" << roi.targetMinRoiShortSidePx << "px"
                   << ", monitor=" << roi.monitorInterval << "f"
                   << ", hold=" << roi.fullFrameHoldSec << "s"
                   << ", scan=" << roi.scanInterval << "f"
@@ -748,8 +750,8 @@ void ArmorPipeline::processStage5(DataDeque& data)
 
     // ── 自适应 ROI：把本帧所选目标的相机距离与投影图像点交给规划器 ──
     // 规划器据此决定下一帧目标 ROI 的中心（投影点）与尺寸（距离 → 固定物理边长
-    // 对应的像素边长，最小 = 网络输入尺寸）。目标无效 / 在相机后方 / 投影无效时
-    // 交给规划器的目标状态无效，由规划器退回包围 ROI 或无目标模式。
+    // 对应的像素边长，短边下限 = target_min_roi_short_side_px）。目标无效 / 在相机
+    // 后方 / 投影无效时交给规划器的目标状态无效，由规划器退回包围 ROI 或无目标模式。
     bool roi_target_valid = false;
     double roi_target_distance = 0.0;
     cv::Point2f roi_target_point(0.0f, 0.0f);

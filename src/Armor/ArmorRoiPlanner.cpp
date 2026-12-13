@@ -123,6 +123,9 @@ Planner::Planner(const Params& params) : params_(params) {
     if (!(params_.targetSpanM > 0.0)) {
         throw std::invalid_argument("ArmorRoi::Planner: targetSpanM 必须 > 0");
     }
+    if (params_.targetMinRoiShortSidePx < 1) {
+        throw std::invalid_argument("ArmorRoi::Planner: targetMinRoiShortSidePx 必须 >= 1");
+    }
     if (params_.boundaryMarginPx < 0) {
         throw std::invalid_argument("ArmorRoi::Planner: boundaryMarginPx 必须 >= 0");
     }
@@ -350,7 +353,12 @@ bool Planner::targetRoiRect(const cv::Size& frame_size, cv::Rect& rect) const {
     const double distance = std::max(target_distance_m_, 1e-6);
     const double needed_width = params_.fx * params_.targetSpanM / distance;
     const double needed_height = params_.fy * params_.targetSpanM / distance;
-    return makeRoi(frame_size, target_point_, needed_width, needed_height, rect);
+    // 目标 ROI 的最小尺寸由 targetMinRoiShortSidePx 单独决定：短边下限换算成
+    // 相对网络输入的放大倍数，小于 1 即允许 ROI 缩小后放大送网络
+    const double min_scale =
+        static_cast<double>(params_.targetMinRoiShortSidePx) /
+        static_cast<double>(std::min(params_.inputWidth, params_.inputHeight));
+    return makeRoi(frame_size, target_point_, needed_width, needed_height, min_scale, rect);
 }
 
 bool Planner::bboxRoiRect(const cv::Size& frame_size, cv::Rect& rect) const {
@@ -370,14 +378,18 @@ bool Planner::bboxRoiRect(const cv::Size& frame_size, cv::Rect& rect) const {
     const double needed_width = static_cast<double>(max_x - min_x) * params_.bboxExpandFactor;
     const double needed_height = static_cast<double>(max_y - min_y) * params_.bboxExpandFactor;
     const cv::Point2f center((min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f);
-    return makeRoi(frame_size, center, needed_width, needed_height, rect);
+    // 包围 ROI 的尺寸下限仍为网络输入尺寸（min_scale = 1）
+    return makeRoi(frame_size, center, needed_width, needed_height, 1.0, rect);
 }
 
 bool Planner::makeRoi(const cv::Size& frame_size, const cv::Point2f& center,
-                      double needed_width, double needed_height, cv::Rect& rect) const {
-    // q >= 1：ROI 不小于网络输入尺寸（再缩小只是把像素放大，不增加信息且损失视野）
+                      double needed_width, double needed_height, double min_scale,
+                      cv::Rect& rect) const {
+    // 缩放倍数取 min_scale 与宽高需求三者的最大值：ROI 尺寸 = 网络输入尺寸 × scale，
+    // 因此宽高比始终等于网络输入比例；min_scale < 1 时 ROI 小于网络输入（放大送网络）
     const double scale = std::max(
-        1.0, std::max(needed_width / params_.inputWidth, needed_height / params_.inputHeight));
+        min_scale,
+        std::max(needed_width / params_.inputWidth, needed_height / params_.inputHeight));
     // 先按 double 取整再判断越界，避免超大需求值转 int 时溢出
     const double rounded_width = static_cast<double>(std::lround(params_.inputWidth * scale));
     const double rounded_height = static_cast<double>(std::lround(params_.inputHeight * scale));
@@ -411,7 +423,7 @@ void Planner::rebuildTiles(const cv::Size& frame_size) {
     const int frame_width = frame_size.width;
     const int frame_height = frame_size.height;
     if (roi_width > frame_width || roi_height > frame_height) {
-        // 最小 ROI 已经大于画面：无法分块
+        // 分块尺寸（网络输入尺寸）已经大于画面：无法分块
         return;
     }
 
@@ -445,7 +457,7 @@ void Planner::rebuildTiles(const cv::Size& frame_size) {
     const std::vector<int> positions_y = tile_positions(frame_height, roi_height, rows);
 
     tiles_.reserve(positions_x.size() * positions_y.size());
-    // 行优先（y 外层、x 内层）：每个分块尺寸 = 最小 ROI，完全在画面内
+    // 行优先（y 外层、x 内层）：每个分块尺寸 = 网络输入尺寸，完全在画面内
     for (const int y : positions_y) {
         for (const int x : positions_x) {
             tiles_.emplace_back(x, y, roi_width, roi_height);

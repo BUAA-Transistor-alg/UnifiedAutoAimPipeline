@@ -489,16 +489,18 @@ public:
         TargetSelectionParams targetSelection;
 
         // ── 自适应 ROI（config: armor.roi）──
-        // 按 stage5 锁定目标的距离截取 ROI（最小 = 网络输入尺寸，再缩小只是把像素
-        // 放大、不增加信息且损失视野），以提升远距离目标的 pose 关键点精度；无目标
-        // 时全画面识别并每隔 l 帧额外扫描一个分块 ROI；有物体未锁定时截取包围全部
-        // 物体的矩形放大 k 倍识别；使用 ROI 时每 n 帧同时识别全画面，全画面发现 ROI
-        // 外/边界上的物体则退回全画面至少 s 秒。所有 ROI 按网络输入尺寸比例截取并
-        // 限制在原画面内，任一边长超过原画面时退回全画面。
+        // 按 stage5 锁定目标的距离截取 ROI（短边下限由 target_min_roi_short_side_px
+        // 单独配置，可小于网络输入尺寸以放大目标），以提升远距离目标的 pose 关键点
+        // 精度；无目标时全画面识别并每隔 l 帧额外扫描一个分块 ROI；有物体未锁定时
+        // 截取包围全部物体的矩形放大 k 倍识别；使用 ROI 时每 n 帧同时识别全画面，
+        // 全画面发现 ROI 外/边界上的物体则退回全画面至少 s 秒。所有 ROI 按网络输入
+        // 尺寸比例截取并限制在原画面内，任一边长超过原画面时退回全画面。
         // 规划与视图决策见 ArmorRoiPlanner（include/Armor/ArmorRoiPlanner.h）。
         struct RoiParams {
             bool   enabled;             // 功能总开关（config: enabled）；false = 始终全画面
             double targetSpanM;         // 目标 ROI 覆盖的物理边长（米，目标距离处）
+            int    targetMinRoiShortSidePx;  // 目标 ROI 短边下限（像素，>= 1）：与
+                                            // target_span_m 换算出的需求尺寸取较大者
             int    monitorInterval;     // 使用 ROI 时每隔多少帧同时识别全画面（n，>= 1）
             double fullFrameHoldSec;    // ROI 外/边界识别到物体后全画面保持时长（秒，s，>= 0）
             int    scanInterval;        // 无目标时每隔多少帧额外识别一个分块 ROI（l，>= 1）

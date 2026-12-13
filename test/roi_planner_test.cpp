@@ -1,7 +1,7 @@
 // roi_planner_test.cpp — ArmorRoiPlanner 独立单元测试（不依赖 gtest）
 //
 // 覆盖：参数校验、OFF / NO_TARGET / TARGET_ROI / BBOX_ROI / FULL_HOLD 五种模式、
-// 全画面监视间隔、最小 ROI 尺寸与网络输入比例、画面内限制与超画面退回、
+// 全画面监视间隔、目标 ROI 最小短边与网络输入比例、画面内限制与超画面退回、
 // 分块无缝覆盖与最小重叠、检测去重、ROI 边界判定、reset 与目标状态清除。
 #include "Armor/ArmorRoiPlanner.h"
 
@@ -80,6 +80,7 @@ ArmorRoi::Planner::Params baseParams() {
     ArmorRoi::Planner::Params params;
     params.enabled = true;
     params.targetSpanM = 1.5;
+    params.targetMinRoiShortSidePx = 640;
     params.monitorInterval = 5;
     params.fullFrameHoldSec = 0.5;
     params.scanInterval = 3;
@@ -123,7 +124,7 @@ bool coveredBy(const std::vector<cv::Rect>& tiles, const cv::Size& frame) {
     return true;
 }
 
-// 分块网格几何断言：尺寸 = 最小 ROI、完全在画面内、行优先排列、
+// 分块网格几何断言：尺寸 = 网络输入尺寸、完全在画面内、行优先排列、
 // 行/列内相邻重叠 >= overlap 且尽量均匀、并集覆盖整幅画面
 void checkTileGrid(const std::vector<cv::Rect>& tiles, int columns, int rows, int tile_width,
                    int tile_height, int overlap, const cv::Size& frame) {
@@ -200,6 +201,7 @@ void testParamsValidation() {
     { auto p = base; p.bboxExpandFactor = 0.5; CHECK_THROWS_INVALID((void)ArmorRoi::Planner(p)); }
     { auto p = base; p.fullFrameHoldSec = -0.1; CHECK_THROWS_INVALID((void)ArmorRoi::Planner(p)); }
     { auto p = base; p.targetSpanM = 0.0; CHECK_THROWS_INVALID((void)ArmorRoi::Planner(p)); }
+    { auto p = base; p.targetMinRoiShortSidePx = 0; CHECK_THROWS_INVALID((void)ArmorRoi::Planner(p)); }
     { auto p = base; p.boundaryMarginPx = -1; CHECK_THROWS_INVALID((void)ArmorRoi::Planner(p)); }
     {
         auto p = base;
@@ -231,7 +233,8 @@ void testOffMode() {
 }
 
 void testNoTargetTiles() {
-    // 1920x1080，最小 ROI 640x640，重叠 >= 64：4 列 x 2 行，每 3 帧扫描一个分块
+    // 1920x1080，分块 640x640（网络输入尺寸），重叠 >= 64：4 列 x 2 行，
+    // 每 3 帧扫描一个分块
     {
         ArmorRoi::Planner planner(baseParams());
         const cv::Size frame(1920, 1080);
@@ -285,7 +288,7 @@ void testNoTargetTiles() {
         CHECK_EQ(scanned.size(), 6u);
         checkTileGrid(scanned, 3, 2, 640, 640, 64, frame);
     }
-    // 画面小于最小 ROI：无法分块，只有全画面视图
+    // 画面小于分块尺寸：无法分块，只有全画面视图
     {
         ArmorRoi::Planner planner(baseParams());
         const ArmorRoi::Plan plan = planner.plan(cv::Size(320, 240));
@@ -299,7 +302,7 @@ void testTargetRoi() {
     ArmorRoi::Planner planner(baseParams());
     const cv::Size frame(1920, 1080);
 
-    // d=10m：需求 196.8 像素小于最小 ROI → 640x640，中心 (960,540)
+    // d=10m：需求 196.8 像素小于目标 ROI 短边下限 640 → 640x640，中心 (960,540)
     planner.observeTarget(true, 10.0, cv::Point2f(960.0f, 540.0f), true);
     ArmorRoi::Plan plan = planner.plan(frame);
     CHECK_EQ(plan.mode, ArmorRoi::Mode::TARGET_ROI);
@@ -348,6 +351,106 @@ void testTargetRoi() {
     CHECK(rectEqual(plan.views[0].rect, cv::Rect(0, 0, 640, 640)));
 }
 
+void testTargetMinRoi() {
+    // 目标 ROI 短边下限小于网络输入尺寸：远距离目标 ROI 缩小后放大送网络
+    {
+        ArmorRoi::Planner::Params params = baseParams();
+        params.targetMinRoiShortSidePx = 320;
+        ArmorRoi::Planner planner(params);
+        const cv::Size frame(1920, 1080);
+        // d=10m：需求 196.8 像素小于下限 320 → ROI 320x320，中心 (960,540)
+        planner.observeTarget(true, 10.0, cv::Point2f(960.0f, 540.0f), true);
+        ArmorRoi::Plan plan = planner.plan(frame);
+        CHECK_EQ(plan.mode, ArmorRoi::Mode::TARGET_ROI);
+        CHECK_EQ(plan.views.size(), 2u);
+        CHECK(rectEqual(plan.views[0].rect, cv::Rect(800, 380, 320, 320)));
+        // 后续监视帧只有 ROI 视图
+        plan = planner.plan(frame);
+        CHECK_EQ(plan.views.size(), 1u);
+        CHECK(rectEqual(plan.views[0].rect, cv::Rect(800, 380, 320, 320)));
+        // d=5m：需求 393.6 像素大于下限 320 → ROI 394x394
+        planner.observeTarget(true, 5.0, cv::Point2f(960.0f, 540.0f), true);
+        plan = planner.plan(frame);
+        CHECK_EQ(plan.views.size(), 1u);
+        CHECK_EQ(plan.views[0].rect.width, 394);
+        CHECK_EQ(plan.views[0].rect.height, 394);
+        // d=2.5m：需求 787.2 像素大于网络输入尺寸 → ROI 787x787
+        planner.observeTarget(true, 2.5, cv::Point2f(960.0f, 540.0f), true);
+        plan = planner.plan(frame);
+        CHECK_EQ(plan.views.size(), 1u);
+        CHECK_EQ(plan.views[0].rect.width, 787);
+        CHECK_EQ(plan.views[0].rect.height, 787);
+    }
+    // 下限大于网络输入尺寸：即使需求更小，ROI 也不小于下限
+    {
+        ArmorRoi::Planner::Params params = baseParams();
+        params.targetMinRoiShortSidePx = 800;
+        ArmorRoi::Planner planner(params);
+        planner.observeTarget(true, 10.0, cv::Point2f(960.0f, 540.0f), true);
+        const ArmorRoi::Plan plan = planner.plan(cv::Size(1920, 1080));
+        CHECK_EQ(plan.views.size(), 2u);
+        CHECK(rectEqual(plan.views[0].rect, cv::Rect(560, 140, 800, 800)));
+    }
+    // 非方输入：短边下限按短边（高度）换算，宽高比保持 640:480
+    {
+        ArmorRoi::Planner::Params params = baseParams();
+        params.inputWidth = 640;
+        params.inputHeight = 480;
+        params.targetMinRoiShortSidePx = 320;
+        ArmorRoi::Planner planner(params);
+        planner.observeTarget(true, 10.0, cv::Point2f(960.0f, 540.0f), true);
+        const ArmorRoi::Plan plan = planner.plan(cv::Size(1920, 1080));
+        CHECK_EQ(plan.views.size(), 2u);
+        CHECK_EQ(plan.views[0].rect.width, 427);
+        CHECK_EQ(plan.views[0].rect.height, 320);
+        CHECK(std::abs(plan.views[0].rect.width * 480.0 /
+                           (plan.views[0].rect.height * 640.0) - 1.0) < 0.01);
+    }
+    // 下限换算出的 ROI 任一边长超过画面：退回全画面
+    {
+        ArmorRoi::Planner::Params params = baseParams();
+        params.targetMinRoiShortSidePx = 1200;
+        ArmorRoi::Planner planner(params);
+        planner.observeTarget(true, 10.0, cv::Point2f(960.0f, 540.0f), true);
+        const ArmorRoi::Plan plan = planner.plan(cv::Size(1920, 1080));
+        CHECK_EQ(plan.mode, ArmorRoi::Mode::TARGET_ROI);
+        CHECK_EQ(plan.views.size(), 1u);
+        CHECK(plan.views[0].full_frame);
+    }
+    // 目标点位于画面左上角：ROI 仍完全在画面内（起点钳到 0）
+    {
+        ArmorRoi::Planner::Params params = baseParams();
+        params.targetMinRoiShortSidePx = 320;
+        ArmorRoi::Planner planner(params);
+        planner.observeTarget(true, 10.0, cv::Point2f(0.0f, 0.0f), true);
+        const ArmorRoi::Plan plan = planner.plan(cv::Size(640, 640));
+        CHECK_EQ(plan.views.size(), 2u);
+        CHECK(!plan.views[0].full_frame);
+        CHECK(rectEqual(plan.views[0].rect, cv::Rect(0, 0, 320, 320)));
+    }
+    // 目标下限只作用于 TARGET_ROI：包围 ROI 与分块 ROI 仍以网络输入尺寸为下限
+    {
+        ArmorRoi::Planner::Params params = baseParams();
+        params.targetMinRoiShortSidePx = 100;
+        ArmorRoi::Planner planner(params);
+        const cv::Size frame(1920, 1080);
+        ArmorRoi::Plan plan = planner.plan(frame);
+        CHECK_EQ(plan.mode, ArmorRoi::Mode::NO_TARGET);
+        CHECK_EQ(plan.views.size(), 2u);
+        CHECK(!plan.views[1].full_frame);
+        CHECK_EQ(plan.views[1].rect.width, 640);
+        CHECK_EQ(plan.views[1].rect.height, 640);
+        std::vector<std::vector<ArmorRoi::Detection>> detections(plan.views.size());
+        detections[0].push_back(
+            ArmorRoi::Detection{cv::Rect2f(1000.0f, 600.0f, 30.0f, 20.0f), 1});
+        planner.filterDetections(plan, detections);
+        plan = planner.plan(frame);
+        CHECK_EQ(plan.mode, ArmorRoi::Mode::BBOX_ROI);
+        CHECK_EQ(plan.views.size(), 2u);
+        CHECK(rectEqual(plan.views[0].rect, cv::Rect(695, 290, 640, 640)));
+    }
+}
+
 void testRoiAspect() {
     // 网络输入 640x480：ROI 比例必须保持 640:480
     ArmorRoi::Planner::Params params = baseParams();
@@ -382,7 +485,7 @@ void testBboxRoi() {
     CHECK_EQ(static_cast<int>(keep[0].size()), 1);
     CHECK_EQ(static_cast<int>(keep[0][0]), 1);
 
-    // 有物体未锁定：BBOX_ROI，包围盒 30x20 放大 2 倍仍小于最小 ROI
+    // 有物体未锁定：BBOX_ROI，包围盒 30x20 放大 2 倍仍小于网络输入尺寸
     plan = planner.plan(frame);
     CHECK_EQ(plan.mode, ArmorRoi::Mode::BBOX_ROI);
     CHECK_EQ(plan.views.size(), 2u);
@@ -569,7 +672,8 @@ void testResetAndClearTarget() {
 }
 
 void testFrameEqualsInput() {
-    // 画面尺寸恰好等于网络输入尺寸：分块与 ROI 都等于整幅画面，不能产生重复视图
+    // 画面尺寸恰好等于网络输入尺寸、目标 ROI 短边下限等于网络输入短边：
+    // 分块与 ROI 都等于整幅画面，不能产生重复视图
     const cv::Size frame(640, 640);
     // a) NO_TARGET：每帧只有全画面视图，扫描帧不再追加与全画面相同的分块
     {
@@ -594,7 +698,7 @@ void testFrameEqualsInput() {
             CHECK(!plan.hasRoi());
         }
     }
-    // BBOX_ROI：包围盒放大后仍是最小 ROI（等于整幅画面）→ 退回全画面
+    // BBOX_ROI：包围盒放大后仍小于网络输入尺寸（等于整幅画面）→ 退回全画面
     {
         ArmorRoi::Planner planner(baseParams());
         ArmorRoi::Plan plan = planner.plan(frame);
@@ -633,6 +737,7 @@ int main() {
     testNoTargetTiles();
     testFrameEqualsInput();
     testTargetRoi();
+    testTargetMinRoi();
     testRoiAspect();
     testBboxRoi();
     testFullHold();

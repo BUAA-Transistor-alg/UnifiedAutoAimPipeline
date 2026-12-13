@@ -4,7 +4,7 @@
 // 精度不足。规划器按目标距离裁剪出原画面中的一块矩形（ROI），按网络输入尺寸比例
 // 缩放到网络输入后，关键点精度不因整幅缩放而损失。
 //
-// 三种识别视图（View）：
+// 两种识别视图（View）：
 //   全画面（full_frame = true）  —— 当前帧与历史行为一致；
 //   ROI（full_frame = false）    —— 原画面内按网络输入尺寸比例截取的一块矩形，
 //                                   缩放到网络输入后被识别；检测结果由流水线映射
@@ -13,17 +13,19 @@
 // 五种工作模式（Mode）：
 //   OFF        功能关闭：只用全画面；
 //   NO_TARGET  无目标：每帧全画面；额外每 scanInterval 帧识别一个分块 ROI
-//              （全画面按最小 ROI 无缝覆盖、重叠均匀分布，循环遍历全部分块）；
+//              （全画面按网络输入尺寸分块无缝覆盖、重叠均匀分布，循环遍历全部分块）；
 //   TARGET_ROI 已由 stage5 锁定目标：按目标相机距离截取目标周围固定物理边长的
-//              ROI（最小 = 网络输入尺寸），每 monitorInterval 帧同时识别全画面；
+//              ROI（短边不小于 targetMinRoiShortSidePx），每 monitorInterval 帧同时
+//              识别全画面；
 //   BBOX_ROI   有物体但尚未锁定目标：截取包围全部物体的矩形放大 k 倍的 ROI，
 //              直到下游锁定目标，每 monitorInterval 帧同时识别全画面；
 //   FULL_HOLD  ROI 外/边界上识别到物体：至少 fullFrameHoldSec 秒内只用全画面，
 //              交由下游判断是否切换目标，之后重新按触发条件决定模式。
 //
-// 通用约束：所有 ROI 按网络输入尺寸比例截取（宽高比 = inputWidth:inputHeight）、
-// 最小尺寸 = 网络输入尺寸（再缩小只是把像素放大，不增加信息且损失视野），并限制
-// 在原画面内；任一边长超过原画面时退回全画面。
+// 通用约束：所有 ROI 按网络输入尺寸比例截取（宽高比 = inputWidth:inputHeight），并
+// 限制在原画面内；任一边长超过原画面时退回全画面。目标 ROI 的短边下限由
+// targetMinRoiShortSidePx 单独配置（可以小于网络输入尺寸：ROI 缩小后网络看到的目标
+// 更大，代价是视野变窄）；包围 ROI 与分块 ROI 的尺寸下限仍然等于网络输入尺寸。
 #ifndef ARMOR_ROI_PLANNER_H
 #define ARMOR_ROI_PLANNER_H
 
@@ -76,6 +78,8 @@ public:
     struct Params {
         bool   enabled = false;
         double targetSpanM = 1.5;         // 目标 ROI 覆盖的物理边长（米，目标距离处）
+        int    targetMinRoiShortSidePx = 0;  // 目标 ROI 短边下限（像素，>= 1）：与
+                                            // targetSpanM 换算出的需求尺寸取较大者
         int    monitorInterval = 5;       // 使用 ROI 时每隔多少帧同时识别全画面（>= 1）
         double fullFrameHoldSec = 0.5;    // ROI 外/边界识别到物体后全画面保持时长（秒，>= 0）
         int    scanInterval = 3;          // 无目标时每隔多少帧额外识别一个分块 ROI（>= 1）
@@ -83,7 +87,7 @@ public:
         double bboxExpandFactor = 2.0;    // 包围全部物体的矩形放大倍数（>= 1）
         int    boundaryMarginPx = 2;      // 边界判定内缩像素（>= 0）：检测框完全落在
                                           // ROI 内缩该像素后的区域内才算“内部”
-        int    inputWidth = 640;          // 网络输入宽（像素，ROI 最小尺寸与之相同）
+        int    inputWidth = 640;          // 网络输入宽（像素）
         int    inputHeight = 640;         // 网络输入高（像素）
         double fx = 0.0;                  // 相机内参 fx / fy（目标 ROI 像素尺寸换算）
         double fy = 0.0;
@@ -125,13 +129,15 @@ private:
     bool targetRoiRect(const cv::Size& frame_size, cv::Rect& rect) const;
     // 包围全部物体的 ROI 矩形（失败/需要退回全画面时返回 false）
     bool bboxRoiRect(const cv::Size& frame_size, cv::Rect& rect) const;
-    // 按当前画面尺寸重建分块 ROI 列表（最小 ROI 无缝覆盖 + 重叠均匀分布）
+    // 按当前画面尺寸重建分块 ROI 列表（网络输入尺寸分块无缝覆盖 + 重叠均匀分布）
     void rebuildTiles(const cv::Size& frame_size);
     // 模式切换：重置帧计数
     void enterMode(Mode mode);
-    // 计算一个按网络输入比例、限制在画面内的 ROI 矩形；失败返回 false（退回全画面）
+    // 计算一个按网络输入比例、限制在画面内的 ROI 矩形；失败返回 false（退回全画面）。
+    // min_scale 为 ROI 相对网络输入尺寸的最小放大倍数（>= 0；1 = 不小于网络输入尺寸）
     bool makeRoi(const cv::Size& frame_size, const cv::Point2f& center,
-                 double needed_w, double needed_h, cv::Rect& rect) const;
+                 double needed_w, double needed_h, double min_scale,
+                 cv::Rect& rect) const;
 
     mutable std::mutex mtx_;
     Params params_;
