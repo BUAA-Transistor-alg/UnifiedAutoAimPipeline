@@ -5,9 +5,10 @@
 // （ArmorPipeline stage4/stage5、PowerRunePipeline stage4、VisualizeOutput）每帧都要把
 // 该帧信息同步进自己那棵 RobotTfTree，因此**统一走本文件的两个函数**：
 //   - 按 RobotConfig 的构型取对应包（不会把单 yaw 的关节角按双 yaw 语义写进树）；
-//   - 两种双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）共用 big_small 包（θ_big / θ_small /
-//     pitch）；ROLL_GIMBAL 额外要求包内 roll_angle 为有限值（控制器运动学锁定 roll 角，
-//     写入树 roll 节点）；BIG_SMALL 不使用该字段；
+//   - 两种双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）共用 big_small 包。BIG_SMALL：chassis
+//     为严格反解 ZXY，yaw_big_pos / yaw_small_pos 为关节角。ROLL_GIMBAL：chassis 为
+//     R_G(λ,γ) 的 ZXY 分解，yaw_big_pos 为子模组世界大 yaw ψ_big = base_yaw + θ_big，
+//     yaw_small_pos 为小 yaw 关节角；roll_angle 为控制器运动学锁定 roll 角，写入 roll 节点；
 //   - 当前构型包为 NaN（未填充/构型不匹配：例如用单 yaw 录制的 v2 视频回放双 yaw
 //     构型）时**立刻抛出 std::runtime_error**，避免用 NaN 算出一条看似正常的姿态。
 #ifndef TF_TREE_SYNC_H

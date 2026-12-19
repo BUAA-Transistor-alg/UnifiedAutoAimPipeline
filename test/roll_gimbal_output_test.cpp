@@ -214,7 +214,7 @@ int main() {
     // ── 通用检查：ctx.rgr_sent / fire_out / 控制器快门 ──
     auto checkSent = [&](const rgr::GimbalOutputForRollGimbal::LastOutput& lo,
                          const OutputContext& ctx, const std::string& kind,
-                         const std::string& tag) {
+                         bool expected_auto_aim, const std::string& tag) {
         const auto& sent = ctx.rgr_sent;
         check(sent.valid, tag + "：ctx.rgr_sent.valid");
         check(kind == std::string(sent.kind), tag + "：ctx.rgr_sent.kind = " + kind);
@@ -231,10 +231,13 @@ int main() {
         check(sent.fire_front == lo.fire_seq.front(),
               tag + "：ctx.rgr_sent.fire_front = fire_out.front()");
         check(ctx.fire_out == lo.fire_seq, tag + "：ctx.fire_out 与 lastOutput.fire_seq 一致");
+        check(sent.auto_aim_enable == expected_auto_aim,
+              tag + "：ctx.rgr_sent.auto_aim_enable = 期望值");
         const auto cap = adapter.controller().capture_control();
         check(cap.shutter_release == lo.fire_seq.front(),
               tag + "：控制器快门 = fire_out.front()");
-        check(!cap.lens_heater_enable, tag + "：镜头加热保持关闭");
+        check(cap.lens_heater_enable == expected_auto_aim,
+              tag + "：控制器镜头加热通道 = auto_aim_enable");
     };
 
     // ── 有效预测帧检查：长度、拆分器软限位、split_diag、运动学换算 ──
@@ -287,16 +290,12 @@ int main() {
         std::vector<double> exp_pitch_full(n);
         bool kin_ok = true, aim_ok = true;
         for (size_t i = 0; i < n; ++i) {
-            const double aim = (double)seq.items[i].yaw;
+            const double aim = (double)seq.items[i].yaw;   // 世界小 yaw（子模组坐标）
             const double p_v = (double)seq.items[i].pitch;
-            const double phi = aim - st.info_chassis_yaw;
-            const double theta_big_cont = phi - lo.theta_small_seq[i];
+            // 拆分器 world θ_small = 世界小 yaw − 世界大 yaw；大 yaw 世界目标直接下发 ψ_big。
+            const double big_world = aim - lo.theta_small_seq[i];
             const rgr::JointAim j =
-                rgr::virtualAimToJoints(phi, p_v, theta_big_cont, roll);
-            // 子模组语义：大 yaw 下发世界系方位角（controller 底盘反解 yaw 所在世界系）：
-            // psi_b = controller_base_yaw + theta_big（本工程世界系下 theta_big =
-            // theta_big_cont = big_azimuth - info_chassis_yaw）；小 yaw / pitch 为关节角。
-            const double big_world = theta_big_cont + st.controller_base_yaw;
+                rgr::virtualAimToJoints(aim, p_v, big_world, roll);
             const double small = clampd(j.small_yaw, lim.smallYawMin, lim.smallYawMax);
             const double pitch = clampd(j.pitch, lim.pitchMin, lim.pitchMax);
             exp_pitch_full[i] = pitch;
@@ -309,10 +308,9 @@ int main() {
                                    j.small_yaw <= lim.smallYawMax &&
                                    j.pitch >= lim.pitchMin && j.pitch <= lim.pitchMax;
             if (unclamped) {
-                const double big_joint = lo.big_yaw_seq[i] - st.controller_base_yaw;
                 const rgr::VirtualAim va =
-                    rgr::jointsToVirtualAim(big_joint, lo.small_yaw_seq[i], j.pitch, roll);
-                if (std::fabs(std::remainder(va.total_yaw_joint - phi, 2.0 * M_PI)) > 1e-9 ||
+                    rgr::jointsToVirtualAim(lo.big_yaw_seq[i], lo.small_yaw_seq[i], j.pitch, roll);
+                if (std::fabs(std::remainder(va.total_yaw_joint - aim, 2.0 * M_PI)) > 1e-9 ||
                     std::fabs(va.pitch - p_v) > 1e-9) {
                     aim_ok = false;
                 }
@@ -350,7 +348,7 @@ int main() {
         const auto& lo = out.lastOutput();
         checkHardLimits(lo, "Armor 允许开火");
         checkPredictFrame(lo, ctx, seq, ctx.rgr_state, "Armor 允许开火");
-        checkSent(lo, ctx, "predict", "Armor 允许开火");
+        checkSent(lo, ctx, "predict", true, "Armor 允许开火");
         const int ntrue = (int)std::count(lo.fire_seq.begin(), lo.fire_seq.end(), true);
         std::printf("  Armor 允许开火: fire true=%d/%zu threshold=%.6f\n",
                     ntrue, lo.fire_seq.size(), lo.fire_threshold);
@@ -377,7 +375,7 @@ int main() {
         const auto& lo = out.lastOutput();
         checkHardLimits(lo, "Armor fire_forbidden");
         checkPredictFrame(lo, ctx, seq, ctx.rgr_state, "Armor fire_forbidden");
-        checkSent(lo, ctx, "predict", "Armor fire_forbidden");
+        checkSent(lo, ctx, "predict", true, "Armor fire_forbidden");
         check(std::none_of(lo.fire_seq.begin(), lo.fire_seq.end(), [](bool b) { return b; }),
               "Armor fire_forbidden：fire 整条全 false");
         check(ctx.fire_gate_front.valid && ctx.fire_gate_front.fire_forbidden,
@@ -410,7 +408,7 @@ int main() {
             const auto& lo = out.lastOutput();
             checkHardLimits(lo, tag);
             checkPredictFrame(lo, ctx, seq, ctx.rgr_state, tag);
-            checkSent(lo, ctx, "predict", tag);
+            checkSent(lo, ctx, "predict", true, tag);
             return std::make_pair(std::count(lo.fire_seq.begin(), lo.fire_seq.end(), true),
                                   ctx.fire_gate_front);
         };
@@ -437,7 +435,9 @@ int main() {
 
     // 4) fast_target 枪线门控（fastGunLineOk）
     {
-        const double t_impact5 = extra_predict_time + 6.0 * dt + 0.10;
+        // 火控门控首元素对应 fire_seq_lead 之后的索引（门控序列按该 lead 截取）
+        const double fast_lead = (double)cfg.common.predictSequence.fireSeqLead;
+        const double t_impact5 = extra_predict_time + (fast_lead + 1.0) * dt + 0.10;
         auto drive_fast = [&](double tol, const std::string& tag) {
             auto seq = homeSeq();
             seq.fast_target = true;
@@ -455,7 +455,7 @@ int main() {
             const auto& lo = out.lastOutput();
             checkHardLimits(lo, tag);
             checkPredictFrame(lo, ctx, seq, ctx.rgr_state, tag);
-            checkSent(lo, ctx, "predict", tag);
+            checkSent(lo, ctx, "predict", true, tag);
             return ctx.fire_gate_front;
         };
         const auto pass = drive_fast(t_impact5 + 0.05, "fast_target 枪线通过");
@@ -507,12 +507,9 @@ int main() {
             for (size_t i = 0; i < n; ++i) {
                 const double aim = (double)seq.items[i].yaw;
                 const double p_v = (double)seq.items[i].pitch;
-                const double phi = aim - ctx.rgr_state.info_chassis_yaw;
-                const double theta_big_cont = phi - lo.theta_small_seq[i];
+                const double big_world = aim - lo.theta_small_seq[i];
                 const rgr::JointAim j =
-                    rgr::virtualAimToJoints(phi, p_v, theta_big_cont, roll);
-                const double big_world =
-                    theta_big_cont + ctx.rgr_state.controller_base_yaw;
+                    rgr::virtualAimToJoints(aim, p_v, big_world, roll);
                 if (std::fabs(lo.big_yaw_seq[i] - big_world) > 1e-9 ||
                     std::fabs(lo.small_yaw_seq[i] -
                               clampd(j.small_yaw, lim.smallYawMin, lim.smallYawMax)) > 1e-9) {
@@ -549,7 +546,7 @@ int main() {
             const auto& lo = out.lastOutput();
             checkHardLimits(lo, "跳变下发帧");
             checkPredictFrame(lo, ctx, seq, ctx.rgr_state, "跳变下发帧");
-            checkSent(lo, ctx, "predict", "跳变下发帧");
+            checkSent(lo, ctx, "predict", true, "跳变下发帧");
             std::printf("  跳变下发帧: over_limit=%d jump_count=%d unlimited_episodes=%d "
                         "theta_max=%.6f big0=%.4f small0=%.4f\n",
                         (int)lo.over_limit, lo.jump_count, lo.unlimited_episodes,
@@ -571,7 +568,7 @@ int main() {
             const auto& lo = out.lastOutput();
             checkHardLimits(lo, "跳变跟踪失败帧");
             checkPredictFrame(lo, ctx, seq, ctx.rgr_state, "跳变跟踪失败帧");
-            checkSent(lo, ctx, "predict", "跳变跟踪失败帧");
+            checkSent(lo, ctx, "predict", true, "跳变跟踪失败帧");
             check(ctx.fire_gate_front.valid && !ctx.fire_gate_front.track_ok,
                   "跳变跟踪失败帧：跟踪门控 track_ok = false");
             check(!ctx.fire_out.front(), "跳变跟踪失败帧：fire 首元素为 false（快门关闭）");
@@ -601,7 +598,7 @@ int main() {
     // ════════════════════════════════════════════════════════════════════
     {
         const rgr::RobotState st_before = adapter.state();
-        const double expect_big = st_before.controller_base_yaw + st_before.yaw_big_joint;
+        const double expect_big = st_before.yaw_big_azimuth;
         const double expect_small = clampd(st_before.yaw_small_joint, lim.smallYawMin, lim.smallYawMax);
         const double expect_pitch = clampd(st_before.pitch_joint, lim.pitchMin, lim.pitchMax);
 
@@ -611,7 +608,8 @@ int main() {
         const auto& lo = out.lastOutput();
         const bool sentry_on = cfg.common.sentryController.enabled;
         checkHardLimits(lo, "预测不可用保持帧");
-        checkSent(lo, ctx, sentry_on ? "hold(sentry)" : "hold", "预测不可用保持帧");
+        const bool hold_auto_aim = sentry_on ? cfg.common.sentryController.holdAutoAimEnable : false;
+        checkSent(lo, ctx, sentry_on ? "hold(sentry)" : "hold", hold_auto_aim, "预测不可用保持帧");
         check(std::none_of(lo.fire_seq.begin(), lo.fire_seq.end(), [](bool b) { return b; }),
               "预测不可用保持帧：fire 序列全 false");
         check(std::none_of(ctx.fire_out.begin(), ctx.fire_out.end(), [](bool b) { return b; }),
@@ -669,7 +667,7 @@ int main() {
                 runUpdate(sres, sctx, tag);
                 const auto& slo = out.lastOutput();
                 checkHardLimits(slo, tag);
-                checkSent(slo, sctx, "scan", tag);
+                checkSent(slo, sctx, "scan", cfg.common.sentryController.scanAutoAimEnable, tag);
                 check((int)slo.big_yaw_seq.size() == N && (int)slo.small_yaw_seq.size() == N &&
                           (int)slo.pitch_seq.size() == N,
                       tag + "：扫描段三轴序列等长（= N）");
@@ -700,13 +698,12 @@ int main() {
                     const double p = slo.pitch_seq[(size_t)i];
                     const bool pitch_clamped = p <= lim.pitchMin + 1e-9 || p >= lim.pitchMax - 1e-9;
                     if (pitch_clamped) continue;
-                    // 大 yaw 世界系目标还原为关节角：theta_big = psi_b - controller_base_yaw
-                    const double big_joint =
-                        slo.big_yaw_seq[(size_t)i] - sctx.rgr_state.controller_base_yaw;
+                    // 大 yaw 世界目标直接作为 TF yaw_big 节点角（世界大 yaw ψ_big）
+                    const double big_world = slo.big_yaw_seq[(size_t)i];
                     const rgr::VirtualAim va = rgr::jointsToVirtualAim(
-                        big_joint, slo.small_yaw_seq[(size_t)i], p, roll);
+                        big_world, slo.small_yaw_seq[(size_t)i], p, roll);
                     const double delta =
-                        std::remainder(va.total_yaw_joint - big_joint, 2.0 * M_PI);
+                        std::remainder(va.total_yaw_joint - big_world, 2.0 * M_PI);
                     if (std::fabs(delta - slo.theta_small_seq[(size_t)i]) > 1e-9) recon_ok = false;
                 }
                 check(recon_ok, tag + "：扫描段未限幅点下发关节复现共用世界方位角（θ_small = 0）");

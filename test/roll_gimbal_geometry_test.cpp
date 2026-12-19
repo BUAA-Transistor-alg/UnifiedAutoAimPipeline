@@ -16,7 +16,7 @@
 //      computeYawToAimTarget / solveAim 解出的虚拟 yaw/pitch 经 RollGimbalKinematics
 //      换算为实际关节角后，树（实际链）的 muzzle +y 方向与虚拟指向一致、指向目标；
 //   4) SequencePredictor::predict(rgr::RobotState)：序列长度 / 有效标志 / item.yaw 底盘修正，
-//      各精确点的 muzzle 指向几何，以及 pred_big_joint_seq 的行时间轴
+//      各精确点的 muzzle 指向几何，以及 pred_big_azimuth_seq 的行时间轴
 //      （行 i 对应 (i+1)·dt_control：改第 0 行只改变返回点 0，改第 8 行只改变返回点 8
 //      及其后的暖启动，前 4 个返回点保持不变）。
 #include <Eigen/Core>
@@ -334,7 +334,7 @@ void testTfTreeSync(const RollGeom& g) {
 
     syncTreeFromExtraInfo(tree, info);
     check(tree.isLocked(), "syncTreeFromExtraInfo 写入并上锁");
-    checkNear((double)tree.yawBig(), 0.33, 1e-5, "TfTreeSync 写入大 yaw 关节角");
+    checkNear((double)tree.yawBig(), 0.33, 1e-5, "TfTreeSync 写入 yaw_big 节点角（世界大 yaw）");
     checkNear((double)tree.yawSmall(), -0.19, 1e-5, "TfTreeSync 写入小 yaw 关节角");
     checkNear((double)tree.rollAngle(), 0.0432, 1e-5,
               "TfTreeSync 写入控制器 roll 角");
@@ -580,15 +580,18 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
         st.info_chassis_pitch = chassisPitch;
         st.info_chassis_roll = chassisRoll;
         st.chassis_x = st.chassis_y = st.chassis_z = 0.0;
+        st.controller_base_yaw = 0.0;
         st.yaw_big_joint = 0.42;
         st.yaw_small_joint = -0.25;
         st.pitch_joint = 0.05;
         st.roll_joint = g.r;
+        st.yaw_big_azimuth = 0.42;   // 世界大 yaw = base_yaw + 关节角（base_yaw = 0）
+        st.yaw_small_azimuth = 0.42 - 0.25;
         st.imu_euler_yaw = 0.30;
         st.imu_euler_pitch = 0.01;
         st.imu_euler_roll = 0.009;
         st.tracking_switch = tracking;
-        st.pred_big_joint_seq = bigSeq;
+        st.pred_big_azimuth_seq = bigSeq;
         st.pred_small_azimuth_seq.clear();
         st.ref_small_azimuth_seq.clear();
         return st;
@@ -629,7 +632,9 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
         return std::fabs(d.x() * r.y() - d.y() * r.x()) / d.norm();
     };
 
-    // 精确解算点：item.gimbal_yaw/gimbal_pitch 为虚拟解，muzzle 指向目标几何；item.yaw = gimbal_yaw + chassis_yaw
+    // 精确解算点：item.gimbal_yaw/gimbal_pitch 为虚拟解，muzzle 指向目标几何；
+    // ROLL_GIMBAL 的 yaw 使用子模组坐标（chassis = R_G，yaw_big 节点为世界大 yaw），
+    // item.yaw 直接等于解出的世界 yaw（无底盘 yaw 修正）
     for (int i : exactIdx) {
         const SequencePredictor::Item& it = resBase.items[(size_t)i];
         check(it.success, "精确点 " + std::to_string(i) + " success");
@@ -642,8 +647,8 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
             ++g_fail;
         }
         ++g_checks;
-        checkAngle((double)it.yaw, (double)it.gimbal_yaw + chassisYaw, 1e-4,
-                   "精确点 " + std::to_string(i) + "：item.yaw = gimbal_yaw + info_chassis_yaw");
+        checkAngle((double)it.yaw, (double)it.gimbal_yaw, 1e-4,
+                   "精确点 " + std::to_string(i) + "：item.yaw = gimbal_yaw（世界 yaw）");
     }
 
     // 精确点经 RollGimbalKinematics 换算后，实际链（单独构造的树）指向与虚拟解一致
@@ -676,7 +681,7 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
               "预测精确点：实际链 muzzle xy 射线指向目标 xy");
     }
 
-    // 行时间轴：pred_big_joint_seq 行 i 对应 (i+1)·dt_control
+    // 行时间轴：pred_big_azimuth_seq 行 i 对应 (i+1)·dt_control
     // 基线 seq 全为 0.30；变体只改一行（改 0.60 → 有效 yaw 中心 K 改变约 5 cm，
     // 对应解算 yaw 变化约 1e-2 rad）。
     const int row0 = 0;
@@ -704,12 +709,12 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
         (double)resRow0.items[(size_t)row0].gimbal_yaw,
         (double)resBase.items[(size_t)row0].gimbal_yaw));
     check(diffRow0 > 2e-3,
-          "改 pred_big_joint_seq 第 0 行改变返回点 0（行 0 ↔ (0+1)·dt）");
+          "改 pred_big_azimuth_seq 第 0 行改变返回点 0（行 0 ↔ (0+1)·dt）");
     const double diffRow8 = std::fabs(angleDiff(
         (double)resRow8.items[(size_t)row8].gimbal_yaw,
         (double)resBase.items[(size_t)row8].gimbal_yaw));
     check(diffRow8 > 2e-3,
-          "改 pred_big_joint_seq 第 8 行改变返回点 8（行 8 ↔ (8+1)·dt）");
+          "改 pred_big_azimuth_seq 第 8 行改变返回点 8（行 8 ↔ (8+1)·dt）");
     // 第 8 行之前的精确点（0,1,2,3）不受第 8 行影响
     for (int i = 0; i <= 3; ++i) {
         const double d = std::fabs(angleDiff(
@@ -717,14 +722,14 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
             (double)resBase.items[(size_t)i].gimbal_yaw));
         check(d < 1e-7, "第 8 行变体不改变返回点 " + std::to_string(i));
     }
-    // 第 0 行之前没有返回点：第 1 行之后精确点的 θ_big 不变，但第 0 点解变化会经
-    // 热启动传入后续点；此处只检查第 0 行的改动确实未改变第 8 行的 θ_big 输入这一前提
+    // 第 0 行之前没有返回点：第 1 行之后精确点的 ψ_big 不变，但第 0 点解变化会经
+    // 热启动传入后续点；此处只检查第 0 行的改动确实未改变第 8 行的 ψ_big 输入这一前提
     // （通过第 0 行变体的第 8 行差值应远小于第 8 行变体的差值来体现）。
     const double diffRow0At8 = std::fabs(angleDiff(
         (double)resRow0.items[(size_t)row8].gimbal_yaw,
         (double)resBase.items[(size_t)row8].gimbal_yaw));
     check(diffRow0At8 < 1e-3,
-          "改第 0 行不改变返回点 8 的 θ_big（差值仅来自热启动数值路径）");
+          "改第 0 行不改变返回点 8 的 ψ_big（差值仅来自热启动数值路径）");
 
     // tracking_switch == 0 → integral_enable = false
     const auto t3 = std::chrono::steady_clock::now();
@@ -734,14 +739,14 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
     check(resOff.valid, "tracking_switch == 0 时预测仍 valid");
     check(!resOff.integral_enable, "tracking_switch == 0 时 integral_enable = false");
 
-    // 无预测序列（空 pred_big_joint_seq）时回退不退化为 NaN，预测仍有效
+    // 无预测序列（空 pred_big_azimuth_seq）时回退不退化为 NaN，预测仍有效
     {
         std::vector<double> emptySeq;
         const auto t4 = std::chrono::steady_clock::now();
         const SequencePredictor::Predictor predEmpty = makePredictor(t4);
         const SequencePredictor::Result resEmpty =
             predictor.predict(makeState(emptySeq, 1), predEmpty, t4, bulletV);
-        check(resEmpty.valid, "pred_big_joint_seq 为空时退回上一轮序列，预测仍 valid");
+        check(resEmpty.valid, "pred_big_azimuth_seq 为空时退回上一轮序列，预测仍 valid");
         check(resEmpty.items.front().success, "空序列回退时首点 success");
         check(std::isfinite((double)resEmpty.items.front().gimbal_yaw),
               "空序列回退时 gimbal_yaw 有限");

@@ -256,9 +256,9 @@ common:
                                      # 其余段仍用原规则。取值范围 n >= 0。
                                      # 例：M=6、K=4、n=3 → 索引 0,1,2 为前导精确点；
                                      # 索引 3 起为原划分序列（实际点 3,7,11,15,19,23，共 24 点）。
-    pitch_seq_lead: 5               # m：pitch 序列提前数（必须小于总返回点数 (M-1)*K+1+n），pitch 序列截取第 m 个之后
-    fire_seq_lead: 5                 # o：fire 序列提前数，fire 序列截取第 o 个之后
-    pitch_bias: -0.06             # pitch 轴偏置（弧度），输出时叠加
+    pitch_seq_lead: 0               # m：pitch 序列提前数（必须小于总返回点数 (M-1)*K+1+n），pitch 序列截取第 m 个之后
+    fire_seq_lead: 0                 # o：fire 序列提前数，fire 序列截取第 o 个之后
+    pitch_bias: 0.0             # pitch 轴偏置（弧度），输出时叠加
     yaw_bias: 0.0                    # yaw 轴偏置（弧度），输出时叠加
     fire_angle_lower_limit: 0.0  # 0° # fire 判定角度阈值下限（弧度）
     fire_angle_length: 0.01          # fire 判定弧长（米）：动态阈值 = length / 目标与 yaw 原点 xy 距离

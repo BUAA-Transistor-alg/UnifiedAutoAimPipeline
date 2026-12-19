@@ -585,8 +585,8 @@ static void drawOverlay(cv::Mat& img,
         put("--- STATE (calibrated) ---");
         {
             oss.str(""); oss << std::fixed << std::setprecision(4);
-            oss << "chassis: " << rs.info_chassis_yaw << " " << rs.info_chassis_pitch << " "
-                << rs.info_chassis_roll;
+            oss << "chassis R_G: " << rs.info_chassis_yaw << " " << rs.info_chassis_pitch << " "
+                << rs.info_chassis_roll << "  base_yaw: " << rs.controller_base_yaw;
             put(oss.str());
             oss.str(""); oss << "joints: big " << rs.yaw_big_joint
                              << "  small " << rs.yaw_small_joint
@@ -638,6 +638,7 @@ static void drawOverlay(cv::Mat& img,
         put("--- SENT to tcrg [rad] ---");
         if (rgr_sent != nullptr && rgr_sent->valid) {
             oss.str(""); oss << "kind: " << rgr_sent->kind
+                             << "  auto_aim: " << (rgr_sent->auto_aim_enable ? 1 : 0)
                              << "  fire(shutter): " << (rgr_sent->fire_front ? 1 : 0)
                              << "  n(big/small/pitch): " << rgr_sent->big_len << "/"
                              << rgr_sent->small_len << "/" << rgr_sent->pitch_len;

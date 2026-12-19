@@ -92,13 +92,15 @@ struct OutputContext {
 
     // roll_gimbal 构型：本帧**实际下发给子模组**的内容快照（GimbalOutputForRollGimbal
     // 在每次 tcrg::control::RobotController::set() 前回写；其他构型 / 未开启云台输出时
-    // valid = false）。子模组当前语义：大 yaw 为**世界系方位角** psi_b（以其底盘反解 yaw
-    // controller_base_yaw 为基准，任意有限值），小 yaw / pitch 为**关节目标角**（rad）。
+    // valid = false）。子模组当前语义：大 yaw 为**世界系方位角** psi_b = base_yaw + 大 yaw
+    // 关节角（绕坡面法向，与本工程 TF/扫描/火控世界 yaw 同一套），小 yaw / pitch 为**关节
+    // 目标角**（rad）。拍摄控制：fire → 快门，auto_aim → 镜头加热通道。
     // 序列类字段只记录首元素 + 长度，供覆盖层显示当前下发信息。
     struct RollGimbalSent {
         bool        valid = false;
         const char* kind = "";                 // 下发路径：predict / scan / hold / hold(sentry)
-        double      big_yaw_front = 0.0;       // 大 yaw 世界系方位角目标（rad，controller 世界系）
+        bool        auto_aim_enable = false;   // 下发的 auto_aim_enable（CaptureControl.lens_heater_enable）
+        double      big_yaw_front = 0.0;       // 大 yaw 世界系方位角目标 ψ_big（rad，子模组坐标）
         double      small_yaw_front = 0.0;     // 小 yaw 关节目标（rad）
         double      pitch_front = 0.0;         // pitch 关节目标（rad）
         bool        fire_front = false;        // 本帧快门状态（fire_out 首元素）

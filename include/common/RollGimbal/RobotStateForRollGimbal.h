@@ -10,30 +10,31 @@
 //     raw.imu（标定前头部 IMU 欧拉角/陀螺）、raw.chassis（MpcChassisFilter：MPC 使用的
 //     底盘滤波链完整数据）、raw.mpc（MpcSnapshot：solution.angle/velocity 为 MPC 实际使用
 //     的三轴关节角与角速度，predicted_angle/target_window 为未来 10..200 ms 的三轴关节角）；
-//   - 拍摄控制：set_capture_control(shutter_release, lens_heater_enable)（流水线 fire → 快门）；
+//   - 拍摄控制：set_capture_control(shutter_release, lens_heater_enable)（fire → 快门，
+//     auto_aim → 镜头加热通道）；
 //   - roll 已机械锁定，子模组在所有写入路径将 roll 设为纯力矩 0 N·m。
 //
-// 姿态与状态来源约定（全部取子模组返回数据，与变换树一致）：
-//   1) 底盘姿态取返回的 State::chassis（PoseTracker 滤波与修正后的结果）：
-//      R0 = R_G(λ, γ) · Rz(ψ)，其中 λ = slope_angle、γ = slope_direction、ψ = base_yaw；
-//      分解为 ZXY 欧拉角写入 info_chassis_yaw/pitch/roll，供 TF、弹道解算与可视化使用。
-//      controller_base_yaw = base_yaw（多圈连续，子模组大 yaw 世界系目标的换算基准）。
+// 姿态与状态来源约定（全部使用子模组定义的坐标）：
+//   1) 子模组底盘旋转为 R0 = R_G(λ, γ) · Rz(ψ)，λ = slope_angle、γ = slope_direction、
+//      ψ = base_yaw。本工程 TF 的 chassis 节点直接使用 R_G（坡面倾斜，ZXY 欧拉角写入
+//      info_chassis_yaw/pitch/roll；该 yaw 分量只是 R_G 倾斜分解的一部分，不是另一套
+//      世界 yaw），绕坡面法向的 yaw 写在大 yaw 节点：
+//      yaw_big 节点 = ψ_big = base_yaw + θ_big（即子模组的 world_big_yaw），yaw_small 节点 =
+//      θ_small（相对 roll 的小 yaw 关节角）。controller_base_yaw = base_yaw（多圈连续）。
 //   2) 报告关节角取 mpc.solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch），
 //      角速度取 mpc.solution->velocity（与 MPC 同源）；无解算时使用 field_calibration
 //      标定后的原始关节反馈。
-//   3) 返回的底盘姿态与关节由子模组在锁定 roll 角 r = kCalibratedRoll 的链条上解算
-//      （PoseTracker 的固定 roll 模式；修正后的底盘、关节与残余旋转共同复现标定 IMU 姿态）：
-//      R_head = R0 · Rz(θ_big) · Ry(r) · Rz(θ_small) · Rx(q_pitch)。
-//      本工程 TF 的 roll 节点使用同一 r（roll_locked_angle，构造时校验等于 kCalibratedRoll），
-//      与同一组返回状态组合后 head 姿态与子模组模型严格一致；raw.mcu.angle[1] 的原始 roll
-//      反馈保留在 raw 中供诊断。
-//   4) 本工程 TF 世界方位角按虚拟纯 yaw 链定义：ψ_big = info_chassis_yaw + θ_big，
-//      ψ_small = info_chassis_yaw + θ_big + θ_small（拆分器/可视化/火控用；输出目标换算经
-//      RollGimbalKinematics 精确考虑 roll）。底盘有坡度时 info_chassis_yaw（ZXY 分解的
-//      yaw）与 base_yaw（绕坡面法向的 yaw）相差一个随坡度变化的量。
-//   5) 子模组大 yaw 世界系目标以 base_yaw 为基准：psi_b = base_yaw + 大 yaw 关节角。
-//      下发大 yaw 世界系目标时加 delta = controller_base_yaw - info_chassis_yaw，将本工程
-//      TF 方位角换算到该基准；小 yaw / pitch 关节目标经 RollGimbalKinematics 计算。
+//   3) 返回的底盘姿态与关节由子模组在锁定 roll 角 r = kCalibratedRoll 的链条上解算：
+//      R_head = R_G · Rz(base_yaw + θ_big) · Ry(r) · Rz(θ_small) · Rx(q_pitch)。
+//      本工程 TF 使用同一 r（roll_locked_angle，构造时校验等于 kCalibratedRoll）与同一组
+//      返回状态，head 姿态与子模组模型严格一致；raw.mcu.angle[1] 的原始 roll 保留在 raw 中。
+//   4) 世界方位角直接采用子模组定义（绕坡面法向）：ψ_big = base_yaw + θ_big，
+//      ψ_small = ψ_big + θ_small。拆分器、哨兵扫描、可视化、火控、弹道解算与输出目标全部
+//      使用这一套 yaw；大 yaw 世界目标直接下发 ψ_big，小 yaw / pitch 关节目标由
+//      RollGimbalKinematics 用 (ψ_small, ψ_big, r) 计算，不存在第二套底盘 yaw。
+//   5) 预测序列由返回的 predicted_angle / target_window 关节角加底盘 yaw 外推
+//      base_yaw + base_yaw_rate·t + 0.5·base_yaw_acceleration·t² 得到世界 yaw 序列
+//      （行 i 对应 t = (i+1)·10 ms）。
 //   6) 标定后的头部 IMU 欧拉角仅用于显示与记录，不参与底盘位姿解算。
 //   ExtraInputInfo 复用 big_small 包（single 包保持 NaN）；未使用的语义不混用。
 #ifndef RGR_ROBOT_STATE_FOR_ROLL_GIMBAL_H
@@ -56,12 +57,10 @@ struct RobotState {
     bool ready = false;   // MCU 与 IMU 都收到过有效数据（原始反馈就绪）
     bool simulated = false;  // 子模组离线仿真（无反馈，仅解算数据）
 
-    // 底盘姿态（ZXY 欧拉角，与 ExtraInputInfo / 变换树同一约定）：由返回的
-    // State::chassis（base_yaw、slope_angle、slope_direction）按 R0 = R_G(λ, γ)·Rz(ψ)
-    // 分解得到，不使用原始 IMU 与关节自行反解。
+    // chassis 节点姿态：R_G(λ, γ) 的 ZXY 欧拉角分解（坡面倾斜；其 yaw 分量属于 R_G 的
+    // 倾斜分解，世界 yaw 在 yaw_big 节点）。该 R_G 与 base_yaw 均取返回 State::chassis。
     double info_chassis_yaw = 0.0, info_chassis_pitch = 0.0, info_chassis_roll = 0.0;
-    // 返回的 State::chassis.base_yaw（底盘对地 yaw，多圈连续）：子模组把大 yaw 世界系目标
-    // psi_b 换算为关节目标时以它为基准；无解算时为 0。
+    // 返回的 State::chassis.base_yaw（绕坡面法向的底盘 yaw，多圈连续，ψ）。
     double controller_base_yaw = 0.0;
     // 底盘世界坐标（米）：子模组无平动观测量，恒为 0（世界原点取在底盘上）
     double chassis_x = 0.0, chassis_y = 0.0, chassis_z = 0.0;
@@ -76,8 +75,9 @@ struct RobotState {
     // 关节角速度（rad/s；优先取 solution->velocity，否则取标定后的原始反馈）
     double yaw_big_velocity = 0.0, yaw_small_velocity = 0.0, pitch_velocity = 0.0;
 
-    // 本工程 TF 世界虚拟方位角（多圈连续；ψ_big = info_chassis_yaw + θ_big，
-    // ψ_small = ψ_big + θ_small）
+    // 子模组定义的世界方位角（绕坡面法向，多圈连续）：
+    // ψ_big = base_yaw + θ_big（= 子模组 world_big_yaw，也是 TF yaw_big 节点角），
+    // ψ_small = ψ_big + θ_small（小 yaw 输出世界方位角）。
     double yaw_big_azimuth = 0.0;
     double yaw_small_azimuth = 0.0;
 
@@ -88,10 +88,10 @@ struct RobotState {
     uint8_t tracking_switch = 0;   // 电控自瞄开关（只读；本控制器无主机下发的自瞄总开关）
     uint8_t color = 0;             // 颜色标记
 
-    // MPC 预测/目标序列（行 i 对应未来 (i+1)*10 ms；世界虚拟方位角与关节角）
-    std::vector<double> pred_big_joint_seq;      // solution->predicted_angle 大 yaw 关节角
-    std::vector<double> pred_small_azimuth_seq;  // chassis_yaw + predicted big + predicted small
-    std::vector<double> ref_small_azimuth_seq;   // chassis_yaw + target big + target small
+    // MPC 预测/目标序列（行 i 对应未来 (i+1)*10 ms；世界方位角）
+    std::vector<double> pred_big_azimuth_seq;   // base_yaw 外推 + 预测大 yaw 关节角
+    std::vector<double> pred_small_azimuth_seq; // base_yaw 外推 + 预测大/小 yaw 关节角
+    std::vector<double> ref_small_azimuth_seq;  // base_yaw 外推 + 目标大/小 yaw 关节角
 
     // 子模组原始分组（供可视化/诊断；不参与解算与下发）
     tcrg::control::RobotController::State raw;

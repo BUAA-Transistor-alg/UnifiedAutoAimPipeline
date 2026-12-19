@@ -2,17 +2,18 @@
 // 关节换算与虚拟指向定义（供云台输出、可视化与测试共用，唯一实现）。
 //
 // 约定（与子模组 TorqueControllerForRollGimbal 的动力学链一致）：
-//   实际云台链：chassis -> yaw_big(绕 z) -> roll(绕 y，运动学锁定 roll 角 r) -> yaw_small(绕 z) -> pitch(绕 x) -> head
-//   实际指向：d = Rz(θ_big) · Ry(r) · Rz(θ_small) · Rx(q_pitch) · e_y（chassis 系）
-//   r 由调用方传入控制器运动学锁定 roll 角（roll_locked_angle，= kCalibratedRoll）；子模组返回的
-//   底盘姿态与关节角在固定 roll 模式下解算，TF 与输出换算使用同一 r。
-//   虚拟机体系：本工程解算器（GimbalSolver/SequencePredictor）给出的 yaw/pitch 是“虚拟”量
-//     （与单 yaw / 大小 yaw 解算同形）：d = Rz(ψ_v) · Rx(p_v) · e_y
-//   其中 ψ_v = 相对底盘的有效总 yaw 关节角（item.yaw − chassis_yaw），p_v = 虚拟 pitch。
+//   实际云台链（chassis 系 = 子模组 R_G(λ,γ)）：yaw_big(绕 z) -> roll(绕 y，运动学锁定 roll 角 r)
+//     -> yaw_small(绕 z) -> pitch(绕 x) -> head
+//   实际指向：d = Rz(ψ_big) · Ry(r) · Rz(θ_small) · Rx(q_pitch) · e_y（R_G 系）
+//   其中 ψ_big = base_yaw + θ_big 是子模组世界大 yaw（TF yaw_big 节点角），θ_small 为小 yaw
+//   关节角；r 由调用方传入控制器运动学锁定 roll 角（roll_locked_angle，= kCalibratedRoll）。
+//   虚拟机体系：本工程解算器（GimbalSolver/SequencePredictor）给出的 yaw/pitch 是“虚拟”量：
+//     d = Rz(ψ_small) · Rx(p_v) · e_y（R_G 系）
+//   其中 ψ_small = ψ_big + θ_small 为小 yaw 输出世界方位角（item.yaw），p_v = 虚拟 pitch。
 //
 // 两个函数互为逆运算（cos(pitch)>0 范围内）：virtualAimToJoints 把解算结果换算为实际
-// 关节目标（给定大 yaw 关节角与运动学锁定 roll 角），jointsToVirtualAim 把实际关节角换算回虚拟
-// 指向（可视化复现需要的云台位姿用）。
+// 关节目标（给定世界大 yaw ψ_big、小 yaw 世界角 ψ_small 与锁定 roll 角），jointsToVirtualAim
+// 把实际关节角换算回虚拟指向（可视化复现需要的云台位姿用）。
 #ifndef RGR_ROLL_GIMBAL_KINEMATICS_H
 #define RGR_ROLL_GIMBAL_KINEMATICS_H
 
@@ -22,12 +23,12 @@
 namespace rgr {
 
 struct VirtualAim {
-    double total_yaw_joint = 0.0;   // ψ_v：相对底盘的有效总 yaw 关节角（rad）
+    double total_yaw_joint = 0.0;   // ψ_small：世界小 yaw 方位角（R_G 系 / 子模组世界 yaw，rad）
     double pitch = 0.0;             // p_v：虚拟 pitch（rad）
 };
 
 struct JointAim {
-    double big_yaw = 0.0;           // θ_big：相对底盘（rad）
+    double big_yaw = 0.0;           // ψ_big：世界大 yaw（base_yaw + θ_big，rad）
     double small_yaw = 0.0;         // θ_small：相对 roll（rad）
     double pitch = 0.0;             // q_pitch：pitch 关节角（rad）
 };
@@ -37,7 +38,7 @@ inline double wrapToPi(double angle) {
     return std::remainder(angle, 2.0 * M_PI);
 }
 
-// 虚拟指向 → 实际关节角（给定大 yaw 关节角 big_yaw_joint 与运动学锁定 roll 角 roll_joint）
+// 虚拟指向 → 实际关节角（给定世界大 yaw ψ_big 与运动学锁定 roll 角 roll_joint；total_yaw 为世界小 yaw）
 inline JointAim virtualAimToJoints(double total_yaw_joint, double pitch,
                                    double big_yaw_joint, double roll_joint) {
     const double sp = std::sin(pitch);

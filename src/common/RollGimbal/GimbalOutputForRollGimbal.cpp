@@ -80,17 +80,14 @@ void GimbalOutputForRollGimbal::convertToJoints(const RobotState& st,
     big_out.resize(n);
     small_out.resize(n);
     pitch_out.resize(n);
-    // 本工程世界系 → 子模组底盘反解 yaw 所在的世界系（大 yaw 世界系目标按子模组 base_yaw 换算）
-    const double world_offset = st.controller_base_yaw - st.info_chassis_yaw;
     for (size_t i = 0; i < n; ++i) {
-        // 世界虚拟方位角 → 相对底盘的关节角（仅用于小 yaw / pitch 的精确链换算）
-        const double theta_big_cont = big_azimuth[i] - st.info_chassis_yaw;
-        const double phi = small_azimuth[i] - st.info_chassis_yaw;
-        // roll 使用控制器运动学锁定 roll 角（st.roll_joint，= roll_locked_angle，与返回底盘/关节同一模型）
-        const JointAim j = virtualAimToJoints(phi, virtual_pitch[i], theta_big_cont, st.roll_joint);
-        // 子模组语义：大 yaw 目标为世界系方位角（任意有限值，子模组按底盘 yaw 外推换算为
-        // 关节目标并自动补偿底盘旋转）；小 yaw / pitch 仍为关节角并夹取到目标限位。
-        big_out[i] = big_azimuth[i] + world_offset;
+        // 大 yaw / 小 yaw 方位角均为子模组定义的世界方位角（绕坡面法向）：
+        // ψ_big = base_yaw + θ_big（TF yaw_big 节点角），ψ_small = ψ_big + θ_small。
+        // 大 yaw 目标就是 ψ_big，直接下发；小 yaw / pitch 关节角由 RollGimbalKinematics
+        // 用 (ψ_small, ψ_big, roll) 换算，roll 为控制器运动学锁定 roll 角。
+        const JointAim j = virtualAimToJoints(small_azimuth[i], virtual_pitch[i],
+                                               big_azimuth[i], st.roll_joint);
+        big_out[i] = big_azimuth[i];
         small_out[i] = std::clamp(j.small_yaw, small_limit_min_, small_limit_max_);
         pitch_out[i] = std::clamp(j.pitch, pitch_limit_min_, pitch_limit_max_);
     }
@@ -106,12 +103,14 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
     const SequencePredictor::Result& seq = ctx.predict_result;
 
     // 记录“本帧实际下发给子模组的内容”（供可视化覆盖层与测试；序列类字段取首元素 + 长度）
-    auto recordSent = [&](const char* kind, const std::vector<double>& big_seq,
+    auto recordSent = [&](const char* kind, bool auto_aim_enable,
+                          const std::vector<double>& big_seq,
                           const std::vector<double>& small_seq, const std::vector<double>& pitch_seq,
                           const std::vector<bool>& fire_seq) {
         ctx.rgr_sent = OutputContext::RollGimbalSent{};
         ctx.rgr_sent.valid = true;
         ctx.rgr_sent.kind = kind;
+        ctx.rgr_sent.auto_aim_enable = auto_aim_enable;
         ctx.rgr_sent.big_yaw_front = big_seq.empty() ? 0.0 : big_seq.front();
         ctx.rgr_sent.small_yaw_front = small_seq.empty() ? 0.0 : small_seq.front();
         ctx.rgr_sent.pitch_front = pitch_seq.empty() ? 0.0 : pitch_seq.front();
@@ -122,7 +121,8 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
     };
 
     // 统一出口：检查“不允许序列为空/越界”后回写快照并下发
-    auto send = [&](const char* kind, const std::vector<double>& big_seq,
+    auto send = [&](const char* kind, bool auto_aim_enable,
+                    const std::vector<double>& big_seq,
                     const std::vector<double>& small_seq, const std::vector<double>& pitch_seq,
                     const std::vector<bool>& fire_seq) {
         if (big_seq.empty() || small_seq.empty() || pitch_seq.empty() || fire_seq.empty()) {
@@ -144,9 +144,10 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
                 throw std::logic_error("GimbalOutputForRollGimbal: pitch 关节目标超出配置目标限位");
             }
         }
-        recordSent(kind, big_seq, small_seq, pitch_seq, fire_seq);
+        recordSent(kind, auto_aim_enable, big_seq, small_seq, pitch_seq, fire_seq);
+        // 拍摄控制两个字段对应旧接口：shutter_release = fire，lens_heater_enable = auto_aim_enable。
         ctrl_.controller().set(big_seq, small_seq, pitch_seq,
-                               tcrg::control::CaptureControl{fire_seq.front(), false});
+                               tcrg::control::CaptureControl{fire_seq.front(), auto_aim_enable});
     };
 
     if (seq.valid && !seq.items.empty()) {
@@ -258,7 +259,7 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
         ctx.split_diag.big_ref_front    = sp.big_azimuth.empty() ? 0.0 : sp.big_azimuth.front();
         ctx.split_diag.small_ref_front  = sp.small_azimuth.empty() ? 0.0 : sp.small_azimuth.front();
 
-        send("predict", big_seq, small_seq, pitch_out, fire_out);
+        send("predict", /*auto_aim_enable=*/true, big_seq, small_seq, pitch_out, fire_out);
     } else {
         // ── 预测不可用：清空本帧输出内容 ──
         sentry_.update(/*valid=*/false, result.frame_timestamp);
@@ -292,7 +293,7 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
                 // 从未有过有效输出时用本帧实测姿态换算的控制器世界系大 yaw 方位角
                 const double hold_big = have_last_valid_
                                             ? last_valid_big_
-                                            : st.controller_base_yaw + st.yaw_big_joint;
+                                            : st.yaw_big_azimuth;
                 const double hold_small = std::clamp(
                     have_last_valid_ ? last_valid_small_ : st.yaw_small_joint,
                     small_limit_min_, small_limit_max_);
@@ -310,12 +311,14 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
             last_.pitch_seq = pitch_seq;
             last_.fire_seq = fire_scan;
             ctx.fire_out = fire_scan;
-            send(sentry_.scanning() ? "scan" : "hold(sentry)",
+            const bool auto_aim = sentry_.scanning() ? sentry_.scanAutoAimEnable()
+                                                     : sentry_.holdAutoAimEnable();
+            send(sentry_.scanning() ? "scan" : "hold(sentry)", auto_aim,
                  big_seq, small_seq, pitch_seq, fire_scan);
         } else {
             // 哨兵扫描关闭：保持当前姿态（大 yaw 为控制器世界系当前方位角，小 yaw / pitch
             // 夹取到目标限位）
-            const double hold_big = st.controller_base_yaw + st.yaw_big_joint;
+            const double hold_big = st.yaw_big_azimuth;
             const double hold_small = std::clamp(st.yaw_small_joint, small_limit_min_, small_limit_max_);
             const double hold_pitch = std::clamp(st.pitch_joint, pitch_limit_min_, pitch_limit_max_);
             const std::vector<double> big_seq{hold_big};
@@ -327,7 +330,7 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
             last_.pitch_seq = pitch_seq;
             last_.fire_seq = fire_seq;
             ctx.fire_out = fire_seq;
-            send("hold", big_seq, small_seq, pitch_seq, fire_seq);
+            send("hold", /*auto_aim_enable=*/false, big_seq, small_seq, pitch_seq, fire_seq);
         }
 
         // 持续保持超过一个规划时域（一个序列时长）后，拆分器的“上一轮计划”已无参考价值：

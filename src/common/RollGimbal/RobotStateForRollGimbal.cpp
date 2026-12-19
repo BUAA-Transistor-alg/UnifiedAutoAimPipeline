@@ -125,18 +125,19 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
     }
 
     // ── 3. 底盘姿态：直接取返回的 State::chassis（PoseTracker 滤波并修正后的结果）──
-    //   R0 = R_G(λ, γ) · Rz(ψ) = Rz(γ) · Ry(λ) · Rz(ψ − γ)，再分解为 TF 使用的 ZXY 欧拉角。
+    //   子模组把底盘旋转写成 R0 = R_G(λ, γ)·Rz(ψ)；TF 的 chassis 节点取 R_G（坡面倾斜，
+    //   ZXY 欧拉角分解），ψ 体现在大 yaw 世界角 ψ_big = base_yaw + θ_big 中。
     s.controller_base_yaw = st.chassis.base_yaw;
     {
         const double slope = st.chassis.slope_angle;
         const double direction = st.chassis.slope_direction;
-        const Mat3 R0 = mul(rotZ(direction),
-                            mul(rotY(slope), rotZ(st.chassis.base_yaw - direction)));
-        zxyFromRotation(R0, s.info_chassis_yaw, s.info_chassis_pitch, s.info_chassis_roll);
+        const Mat3 R_G = mul(rotZ(direction),
+                             mul(rotY(slope), rotZ(-direction)));
+        zxyFromRotation(R_G, s.info_chassis_yaw, s.info_chassis_pitch, s.info_chassis_roll);
     }
 
-    // ── 4. 本工程 TF 世界虚拟方位角 ──
-    s.yaw_big_azimuth = s.info_chassis_yaw + s.yaw_big_joint;
+    // ── 4. 子模组定义的世界方位角（绕坡面法向）──
+    s.yaw_big_azimuth = s.controller_base_yaw + s.yaw_big_joint;
     s.yaw_small_azimuth = s.yaw_big_azimuth + s.yaw_small_joint;
 
     // ── 5. MCU 状态位与 MPC 序列 ──
@@ -145,17 +146,21 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
     if (have_solution) {
         const auto& sol = *st.mpc.solution;
         constexpr int kN = (int)tcrg::control::Trajectory{}.size();
-        s.pred_big_joint_seq.resize(kN);
+        constexpr double kPredDt = 0.01;   // 返回序列行 i 对应 (i+1)·10 ms
+        const double base_yaw = st.chassis.base_yaw;
+        const double base_rate = st.chassis.base_yaw_rate;
+        const double base_acc = st.chassis.base_yaw_acceleration;
+        s.pred_big_azimuth_seq.resize(kN);
         s.pred_small_azimuth_seq.resize(kN);
         s.ref_small_azimuth_seq.resize(kN);
         for (int i = 0; i < kN; ++i) {
-            s.pred_big_joint_seq[(size_t)i] = sol.predicted_angle[(size_t)i][0];
+            const double t = (double)(i + 1) * kPredDt;
+            const double base = base_yaw + base_rate * t + 0.5 * base_acc * t * t;
+            s.pred_big_azimuth_seq[(size_t)i] = base + sol.predicted_angle[(size_t)i][0];
             s.pred_small_azimuth_seq[(size_t)i] =
-                s.info_chassis_yaw + sol.predicted_angle[(size_t)i][0] +
-                sol.predicted_angle[(size_t)i][1];
+                base + sol.predicted_angle[(size_t)i][0] + sol.predicted_angle[(size_t)i][1];
             s.ref_small_azimuth_seq[(size_t)i] =
-                s.info_chassis_yaw + sol.target_window[(size_t)i][0] +
-                sol.target_window[(size_t)i][1];
+                base + sol.target_window[(size_t)i][0] + sol.target_window[(size_t)i][1];
         }
     }
     return s;
@@ -169,8 +174,9 @@ ExtraInputInfo toExtraInputInfo(const RobotState& st) {
     info.chassis_yaw = st.info_chassis_yaw;
     info.chassis_pitch = st.info_chassis_pitch;
     info.chassis_roll = st.info_chassis_roll;
-    // 复用 big_small 包（single 包保持 NaN）
-    info.big_small.yaw_big_pos = wrapToPi(st.yaw_big_joint);
+    // 复用 big_small 包（single 包保持 NaN）。ROLL_GIMBAL 的 yaw_big_pos 是子模组定义的
+    // 世界大 yaw 方位角 ψ_big（base_yaw + θ_big，TF yaw_big 节点角，世界系）。
+    info.big_small.yaw_big_pos = wrapToPi(st.yaw_big_azimuth);
     info.big_small.yaw_small_pos = st.yaw_small_joint;
     info.big_small.pitch_angle = st.pitch_joint;
     info.big_small.imu_euler_yaw = st.imu_euler_yaw;

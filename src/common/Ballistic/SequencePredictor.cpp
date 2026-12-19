@@ -271,10 +271,11 @@ SequencePredictor::snapshotFromRollGimbal(const rgr::RobotState& st,
     in.info = rgr::toExtraInputInfo(st);
     in.bullet_velocity     = bullet_velocity;
     in.auto_aim_switch     = (st.tracking_switch == 1);
-    // 底盘 yaw 修正项：返回底盘位姿分解出的 chassis 欧拉 yaw（ZXY，与树的 chassis 欧拉角同一约定）
-    in.chassis_yaw_correction = st.info_chassis_yaw;
-    // 控制器 solution->predicted_angle 的大 yaw 关节角序列（行 i 对应 (i+1)·dt_control）
-    in.pred_big_joint_seq     = st.pred_big_joint_seq;
+    // 树与解算均使用子模组 yaw 坐标：chassis = R_G（无 yaw），world yaw = base_yaw + 关节角；
+    // 解算出的 yaw 已是该世界 yaw，item.yaw 不再叠加底盘 yaw 修正。
+    in.chassis_yaw_correction = 0.0;
+    // 世界大 yaw 预测序列（行 i 对应 (i+1)·dt_control，base_yaw 外推 + 预测关节角）
+    in.pred_big_azimuth_seq   = st.pred_big_azimuth_seq;
     return in;
 }
 
@@ -298,49 +299,31 @@ double SequencePredictor::centerAimAngle(const cv::Vec3f& center, const cv::Vec3
     return std::atan2(cross, dot);
 }
 
-// 任意时刻的大 yaw 关节角（仅双 yaw）：与 buildYawBigSequence 同一时间轴
-// （返回点索引 i 对应 (i+1)·dt_control），线性插值 + 超出覆盖区间末值保持；
-// MPC 预测序列不可用时退回上一轮解算序列（按索引夹取），再没有用当帧实测 θ_big。
+// 任意时刻的大 yaw 节点角（仅双 yaw；即 TF yaw_big 节点角，与 buildYawBigSequence 同一
+// 时间轴）：返回点索引 i 对应 (i+1)·dt_control，线性插值 + 超出覆盖区间末值保持；
+// MPC 预测序列不可用时退回上一轮解算序列（按索引夹取），再没有用当帧实测值。
 //   BIG_SMALL  ：pred_big_azimuth_seq 为世界方位角序列（行 0 = 当前时刻），
-//                插值下标 = t/dt_control，再减当帧底盘 yaw 得关节角；
-//   ROLL_GIMBAL：pred_big_joint_seq 为关节角序列（行 0 对应 dt_control），
-//                插值下标 = t/dt_control − 1。
+//                插值下标 = t/dt_control，再减当帧底盘 yaw 得相对底盘的大 yaw 关节角；
+//   ROLL_GIMBAL：pred_big_azimuth_seq 为子模组世界大 yaw 序列
+//                （ψ_big = base_yaw + θ_big，行 i 对应 (i+1)·dt_control），
+//                插值下标 = t/dt_control − 1，TF yaw_big 节点直接使用该世界角。
 float SequencePredictor::yawBigAtTime(const InputSnapshot& in, double t) const {
-    if (in.roll_gimbal) {
-        const std::vector<double>& joint_seq = in.pred_big_joint_seq;
-        if (!joint_seq.empty()) {
-            const int nLast = (int)joint_seq.size() - 1;
-            double idx_f = t / dt_control_ - 1.0;     // 行 i 对应 (i+1)·dt_control
-            if (idx_f < 0.0) idx_f = 0.0;
-            if (idx_f > (double)nLast) idx_f = (double)nLast;   // 超出覆盖区间：末值保持
-            const int i0 = (int)std::floor(idx_f);
-            const int i1 = std::min(i0 + 1, nLast);
-            const double f = idx_f - (double)i0;
-            return (float)((double)joint_seq[(size_t)i0] * (1.0 - f) +
-                           (double)joint_seq[(size_t)i1] * f);
-        }
-        // 退路：上一轮解算所用的逐点序列（第 i 点对应 (i+1)·dt），再回退当帧 θ_big
-        if (!last_yaw_big_seq_.empty()) {
-            const double idx_f = std::max(0.0, t / dt_control_ - 1.0);
-            const size_t k = std::min((size_t)idx_f, last_yaw_big_seq_.size() - 1);
-            return last_yaw_big_seq_[k];
-        }
-        return (float)in.info.big_small.yaw_big_pos;
-    }
     const std::vector<double>& seq = in.pred_big_azimuth_seq;
     if (!seq.empty()) {
         const int nLast = (int)seq.size() - 1;
-        double idx_f = t / dt_control_;            // dt_control 为单位
+        double idx_f = t / dt_control_ - (in.roll_gimbal ? 1.0 : 0.0);
         if (idx_f < 0.0) idx_f = 0.0;
         if (idx_f > (double)nLast) idx_f = (double)nLast;   // 超出覆盖区间：末值保持
         const int i0 = (int)std::floor(idx_f);
         const int i1 = std::min(i0 + 1, nLast);
         const double f = idx_f - (double)i0;
         const double psi = (double)seq[(size_t)i0] * (1.0 - f) + (double)seq[(size_t)i1] * f;
-        return (float)(psi - in.info.chassis_yaw);   // 世界方位角 → 关节角
+        if (in.roll_gimbal) return (float)psi;      // 已是世界大 yaw（TF yaw_big 节点角）
+        return (float)(psi - in.info.chassis_yaw);  // 世界方位角 → 相对底盘关节角
     }
     if (!last_yaw_big_seq_.empty()) {
-        const double idx_f = std::max(0.0, t / dt_control_);
+        const double idx_f =
+            std::max(0.0, t / dt_control_ - (in.roll_gimbal ? 1.0 : 0.0));
         const size_t k = std::min((size_t)idx_f, last_yaw_big_seq_.size() - 1);
         return last_yaw_big_seq_[k];
     }

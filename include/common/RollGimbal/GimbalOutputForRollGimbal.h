@@ -2,21 +2,20 @@
 // 云台控制输出模式
 //
 // 控制器为子模组 tcrg::control::RobotController：一次 set() 下发三轴目标序列（点间隔 10 ms，
-// 较短轴保持末点）与拍摄控制（fire → shutter_release）。按子模组当前语义：
+// 较短轴保持末点）与拍摄控制（fire → shutter_release，auto_aim → lens_heater_enable）。
+// 按子模组当前语义：
 //   - **大 yaw 目标为世界系方位角** psi_b = base_yaw + 大 yaw 关节角（任意有限值），
 //     子模组按底盘 yaw 及其导数外推换算为关节目标，自动补偿底盘旋转；
 //   - 小 yaw、pitch 目标为关节角（小 yaw 相对 roll，pitch 为标定后关节角）。
 //
-// 目标换算链路：
+// 坐标与目标换算链路（world yaw 全部采用子模组定义：绕坡面法向，ψ_big = base_yaw + θ_big，
+// 本工程 TF 的 yaw_big 节点角就是 ψ_big，不存在第二套底盘 yaw）：
 //   - 流水线解算给出的 item.yaw 是虚拟世界方位角 ψ_small*，item.pitch 是虚拟 pitch p_v；
 //   - 拆分器（bsy::BigSmallYawSplitter，参数取 roll_gimbal 分支）得到世界虚拟方位角序列
 //     ψ_big*(t) 与 ψ_small*(t)；
 //   - 逐点按 RollGimbalKinematics 精确换算：
-//       θ_big_cont = ψ_big* − info_chassis_yaw（仅用于小 yaw / pitch 的关节换算）
-//       φ          = ψ_small* − info_chassis_yaw
-//       j          = virtualAimToJoints(φ, p_v, θ_big_cont, roll_joint)
-//     下发 big = ψ_big* + (controller_base_yaw − info_chassis_yaw)（世界系方位角；把本工程
-//     世界系换算到子模组底盘反解 yaw 所在的世界系）、small = clamp(j.small_yaw)、
+//       j = virtualAimToJoints(ψ_small*, p_v, ψ_big*, roll_joint)
+//     下发 big = ψ_big*（世界系方位角，直接下发）、small = clamp(j.small_yaw)、
 //     pitch = clamp(j.pitch)；
 //   - 大 yaw / 小 yaw 序列长度 = 预测返回点数；pitch 序列先逐点生成，再按 pitch_seq_lead
 //     截取（truncateKeepLast）；fire 序列按 fire_seq_lead 截取。
@@ -24,7 +23,8 @@
 // fire 序列判定与 BIG_SMALL 同构：状态包中 ref_small_azimuth_seq / pred_small_azimuth_seq
 // 逐对判 |remainder(ref − pred)| < 动态阈值，Armor 另受 fire_forbidden 门控，PowerRune
 // 另受 powerRuneActiveTimeOk 激活窗口门控，fast_target 帧追加 fastGunLineOk 枪线门控。
-// 下发快门 = fire_out.front()。
+// 下发快门 = fire_out.front()；auto_aim_enable 在预测段恒 true，哨兵保持/扫描段取
+// hold_auto_aim_enable / scan_auto_aim_enable，未开启哨兵且无预测时为 false。
 //
 // 无有效预测：清空 last_ / split_diag / fire_out；未开启哨兵扫描时保持当前关节并关闭快门；
 // 开启哨兵扫描时保持段用 last_valid_*（无则当前关节）；扫描段与 BIG_SMALL 扫描路径一致，
@@ -85,8 +85,9 @@ private:
     static bool computeFire(double ref, double pred, double threshold);
 
     // 把世界虚拟方位角序列（ψ_big*、ψ_small*）与虚拟 pitch 序列换算成下发目标：
-    // big = ψ_big* + (controller_base_yaw − info_chassis_yaw)（世界系方位角）、
-    // small = clamp(j.small_yaw)、pitch = clamp(j.pitch)。三路输出与输入序列等长。
+    // big = ψ_big*（世界系方位角，直接下发）、small = clamp(j.small_yaw)、
+    // pitch = clamp(j.pitch)，其中 j = virtualAimToJoints(ψ_small*, p_v, ψ_big*, roll)。
+    // 三路输出与输入序列等长。
     void convertToJoints(const RobotState& st,
                          const std::vector<double>& big_azimuth,
                          const std::vector<double>& small_azimuth,

@@ -90,13 +90,14 @@ Setup makeSetup() {
     return s;
 }
 
-// 返回底盘数据 → TF 的底盘 ZXY 欧拉角：R0 = R_G(λ, γ)·Rz(ψ) = Rz(γ)·Ry(λ)·Rz(ψ−γ)
+// 返回底盘数据 → TF chassis 节点的 ZXY 欧拉角：chassis = R_G(λ, γ) = Rz(γ)·Ry(λ)·Rz(−γ)；
+// base_yaw 由 yaw_big 节点 ψ_big = base_yaw + θ_big 体现。
 void returnedChassisZxy(const tcrg::control::MpcChassisFilter& chassis,
                         double& yaw, double& pitch, double& roll) {
     const double slope = chassis.slope_angle;
     const double direction = chassis.slope_direction;
-    const Mat3 R0 = mul(rotZ(direction), mul(rotY(slope), rotZ(chassis.base_yaw - direction)));
-    toZxy(R0, yaw, pitch, roll);
+    const Mat3 R_G = mul(rotZ(direction), mul(rotY(slope), rotZ(-direction)));
+    toZxy(R_G, yaw, pitch, roll);
 }
 
 void calibratedImuEuler(const Setup& s, double& yaw, double& pitch, double& roll) {
@@ -191,8 +192,8 @@ int main() {
           "返回底盘含非零坡度（测试覆盖斜坡姿态）");
     check(near(rs.info_chassis_yaw, exp_yaw, 1e-9) && near(rs.info_chassis_pitch, exp_pitch, 1e-9) &&
               near(rs.info_chassis_roll, exp_roll, 1e-9),
-          "底盘 ZXY 取自返回 State::chassis（R_G(λ, γ)·Rz(ψ) 分解）", 1e-9,
-          rs.info_chassis_yaw, exp_yaw);
+          "chassis 节点取返回 R_G(λ, γ) 的 ZXY 分解（坡面倾斜）", 1e-9,
+          rs.info_chassis_pitch, exp_pitch);
     check(near(rs.yaw_big_joint, big, 1e-12) && near(rs.yaw_small_joint, small, 1e-12) &&
               near(rs.pitch_joint, 0.123, 1e-12),
           "报告关节取 solution->angle");
@@ -212,31 +213,34 @@ int main() {
     check(near(rs.controller_base_yaw, s.chassis.base_yaw, 1e-12),
           "controller_base_yaw 取返回 State::chassis.base_yaw（大 yaw 世界系换算基准）", 1e-12,
           rs.controller_base_yaw, s.chassis.base_yaw);
-    check(std::fabs(rs.controller_base_yaw - rs.info_chassis_yaw) > 1e-4,
-          "斜坡下 base_yaw（绕坡面法向）与 info_chassis_yaw（ZXY 分解）区分正确");
-    check(near(rs.yaw_big_azimuth, exp_yaw + big, 1e-12) &&
-              near(rs.yaw_small_azimuth, exp_yaw + big + small, 1e-12),
-          "本工程世界虚拟方位角 = info_chassis_yaw + θ_big (+θ_small)");
-    check(rs.pred_big_joint_seq.size() == 20 && near(rs.pred_big_joint_seq[0], 20.0, 1e-12) &&
-              near(rs.pred_big_joint_seq[19], 39.0, 1e-12),
-          "pred_big_joint_seq 取 predicted_angle 行 0 的大 yaw");
-    check(near(rs.pred_small_azimuth_seq[0], exp_yaw + 20.0 + 0.0, 1e-12) &&
-              near(rs.pred_small_azimuth_seq[19], exp_yaw + 39.0 + 0.38, 1e-12),
-          "pred_small_azimuth_seq = info_chassis_yaw + pred big + pred small");
-    check(near(rs.ref_small_azimuth_seq[0], exp_yaw + 10.0 + 0.0, 1e-12) &&
-              near(rs.ref_small_azimuth_seq[19], exp_yaw + 29.0 + 0.19, 1e-12),
-          "ref_small_azimuth_seq = info_chassis_yaw + target big + target small");
+    check(near(rs.yaw_big_azimuth, s.chassis.base_yaw + big, 1e-12) &&
+              near(rs.yaw_small_azimuth, s.chassis.base_yaw + big + small, 1e-12),
+          "世界大/小 yaw = base_yaw + θ_big (+θ_small)（子模组定义）");
+    const double base0 = s.chassis.base_yaw + s.chassis.base_yaw_rate * 0.01 +
+                         0.5 * s.chassis.base_yaw_acceleration * 0.01 * 0.01;
+    const double base19 = s.chassis.base_yaw + s.chassis.base_yaw_rate * 0.20 +
+                          0.5 * s.chassis.base_yaw_acceleration * 0.20 * 0.20;
+    check(rs.pred_big_azimuth_seq.size() == 20 &&
+              near(rs.pred_big_azimuth_seq[0], base0 + 20.0, 1e-12) &&
+              near(rs.pred_big_azimuth_seq[19], base19 + 39.0, 1e-12),
+          "pred_big_azimuth_seq = base_yaw 外推 + predicted_angle 大 yaw 关节角");
+    check(near(rs.pred_small_azimuth_seq[0], base0 + 20.0 + 0.0, 1e-12) &&
+              near(rs.pred_small_azimuth_seq[19], base19 + 39.0 + 0.38, 1e-12),
+          "pred_small_azimuth_seq = base_yaw 外推 + pred big + pred small");
+    check(near(rs.ref_small_azimuth_seq[0], base0 + 10.0 + 0.0, 1e-12) &&
+              near(rs.ref_small_azimuth_seq[19], base19 + 29.0 + 0.19, 1e-12),
+          "ref_small_azimuth_seq = base_yaw 外推 + target big + target small");
     check(rs.tracking_switch == 1 && rs.color == 1, "MCU 状态位透传");
 
     // ExtraInputInfo：只填 big_small 包
     const ExtraInputInfo info = rgr::toExtraInputInfo(rs);
     check(!info.single.valid() && info.currentPackValid(YawMode::ROLL_GIMBAL),
           "ExtraInputInfo 只填 big_small 包（single 保持 NaN）");
-    check(near(info.big_small.yaw_big_pos, rgr::wrapToPi(big), 1e-12) &&
+    check(near(info.big_small.yaw_big_pos, rgr::wrapToPi(s.chassis.base_yaw + big), 1e-12) &&
               near(info.big_small.yaw_small_pos, small, 1e-12) &&
               near(info.big_small.pitch_angle, 0.123, 1e-12) &&
               near(info.big_small.roll_angle, tcrg::device::kCalibratedRoll, 1e-12),
-          "big_small 包装填报告关节与运动学锁定 roll", 1e-12,
+          "big_small 包装填世界大 yaw、小 yaw 关节与运动学锁定 roll", 1e-12,
           info.big_small.roll_angle, tcrg::device::kCalibratedRoll);
     check(near(info.chassis_yaw, exp_yaw, 1e-9) && near(info.chassis_pitch, exp_pitch, 1e-9) &&
               near(info.chassis_roll, exp_roll, 1e-9),
@@ -287,7 +291,7 @@ int main() {
                   near(rc.imu_euler_roll, imu_roll, 1e-9),
               "返回数据一致性前置：标定 IMU 与构造一致", 1e-9, rc.imu_euler_roll, imu_roll);
         const Mat3 R_tf = mul(zxy(rc.info_chassis_yaw, rc.info_chassis_pitch, rc.info_chassis_roll),
-                              mul(rotZ(rc.yaw_big_joint),
+                              mul(rotZ(rc.yaw_big_azimuth),
                                   mul(rotY(rc.roll_joint),
                                       mul(rotZ(rc.yaw_small_joint), rotX(rc.pitch_joint)))));
         const Mat3 R_imu = zxy(rc.imu_euler_yaw, rc.imu_euler_pitch, rc.imu_euler_roll);
@@ -296,9 +300,10 @@ int main() {
             for (int j = 0; j < 3; ++j)
                 max_diff = std::max(max_diff, std::fabs(R_tf.m[i][j] - R_imu.m[i][j]));
         check(max_diff < 1e-9,
-              "TF head = 返回底盘 + 返回关节 + 运动学锁定 roll = 标定 IMU 姿态", 1e-9, max_diff, 0.0);
+              "TF head = R_G · Rz(ψ_big) · Ry(roll) · Rz(θ_small) · Rx(pitch) = 标定 IMU 姿态",
+              1e-9, max_diff, 0.0);
         const Mat3 R_bad = mul(zxy(rc.info_chassis_yaw, rc.info_chassis_pitch, rc.info_chassis_roll),
-                               mul(rotZ(rc.yaw_big_joint),
+                               mul(rotZ(rc.yaw_big_azimuth),
                                    mul(rotY(0.024),
                                        mul(rotZ(rc.yaw_small_joint), rotX(rc.pitch_joint)))));
         double bad_diff = 0.0;
@@ -324,7 +329,7 @@ int main() {
               near(rs2.controller_base_yaw, 0.0, 1e-12),
           "无解算时底盘位姿取返回默认值（不由原始 IMU 自行反解）", 1e-12,
           rs2.info_chassis_yaw, 0.0);
-    check(rs2.pred_big_joint_seq.empty() && rs2.ref_small_azimuth_seq.empty(),
+    check(rs2.pred_big_azimuth_seq.empty() && rs2.ref_small_azimuth_seq.empty(),
           "无解算时预测/参考序列为空");
 
     // ── 3b. 强制控制：反馈缺失但子模组仍 Active 并发布解算时，关节与底盘位姿

@@ -66,8 +66,8 @@ struct ArmorVisualizationData {
     // 长度相同（固定值），小 yaw 线段画在大 yaw 线段之上；主画面文字区显示角度/参考/越限。
     struct BigSmallYawData {
         bool   valid = false;
-        double yaw_big_joint = 0.0;      // θ_big（rad，相对底盘）
-        double yaw_small_joint = 0.0;    // θ_small（rad，相对大 yaw）
+        double yaw_big_joint = 0.0;      // TF yaw_big 节点角：BIG_SMALL 为 θ_big；ROLL_GIMBAL 为 ψ_big（世界大 yaw）
+        double yaw_small_joint = 0.0;    // θ_small（小 yaw 关节角）
         double yaw_big_azimuth = 0.0;    // ψ_big（世界方位角，rad）
         double yaw_small_azimuth = 0.0;  // ψ_small（世界方位角，rad）
         double big_ref_front = 0.0;      // 本帧下发的大 yaw 参考序列首元素（世界方位角）

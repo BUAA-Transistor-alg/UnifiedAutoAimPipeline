@@ -21,14 +21,18 @@
 //        yaw_small（setYawSmall）：小 yaw 关节（相对大 yaw），其节点位置 = 配置里
 //        小 yaw 轴相对大 yaw 轴的 xyz 偏移（**大 yaw 系**，随大 yaw 一起旋转）；
 //        「云台瞄准方向」由两级之和决定（θ_big + θ_small），见 GimbalSolver。
-//   - YawMode::ROLL_GIMBAL（大/小双 yaw + roll）：
+//   - YawMode::ROLL_GIMBAL（大/小双 yaw + roll），全部使用子模组定义的坐标：
 //        root -> world -> chassis -> yaw_big -> roll -> yaw_small -> pitch -> head -> (imu, camera, muzzle)
+//        chassis 节点 = R_G(λ, γ)（坡面倾斜的 ZXY 欧拉角分解）；
+//        yaw_big（setYawBig）= 子模组世界大 yaw ψ_big = base_yaw + θ_big（绕坡面法向，
+//        即 TF 的 world yaw；不是相对底盘的关节角），节点角即 ExtraInputInfo::big_small.yaw_big_pos；
 //        roll 节点欧拉角 (0, 0, roll)（绕 y 轴），roll 角由 setRoll 每帧写入**控制器运动学
 //        锁定 roll 角**（ExtraInputInfo::big_small.roll_angle，与子模组返回底盘/关节同一模型）；
-//        roll / yaw_small / pitch 节点位置均取配置的 3D 关节偏移；
-//        yaw_big（setYawBig）/ yaw_small（setYawSmall）语义与 BIG_SMALL 相同（θ_big / θ_small）。
+//        yaw_small（setYawSmall）为小 yaw 关节角 θ_small（相对 roll）；
+//        roll / yaw_small / pitch 节点位置均取配置的 3D 关节偏移。
 //
 // 两种双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）共用 setYawBig / setYawSmall / yawBig / yawSmall；
+// BIG_SMALL 的 yaw_big 是相对底盘的关节角，ROLL_GIMBAL 的 yaw_big 是子模组世界大 yaw。
 // 「云台瞄准方向」的虚拟纯 yaw 链以 effectiveSmallYawAxisOffset() 为小 yaw 轴偏移。
 //
 // ⚠ 给后续修改者：**越界调用立刻抛出 std::logic_error**（例如双 yaw 构型下调 setYaw /

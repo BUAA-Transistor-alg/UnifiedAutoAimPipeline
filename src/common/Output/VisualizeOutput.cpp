@@ -111,10 +111,10 @@ void drawGimbalYAxisOverlays(cv::Mat& img, const SequencePredictor::Result& seq,
                                                        cv::Vec3f(0.0f, 1.0f, 0.0f));
     drawCamYAxisCrosshair(img, cur_world, cur_tree, proj, cv::Scalar(0, 255, 0), false);
 
-    // 需要的云台位姿：底盘沿用当前树状态，yaw/pitch 关节角 = 解算原始关节角
-    // （双 yaw 构型：item.gimbal_yaw 是两级关节角之和 θ_big+θ_small，这里沿用当前树的
-    //   大 yaw 关节角，小 yaw 取差值 ⇒ head 朝向与单 yaw 构型一致；
-    //   ROLL_GIMBAL：沿用当前大 yaw 关节角，小 yaw 与 pitch 由 virtualAimToJoints 换算）
+    // 需要的云台位姿：底盘沿用当前树状态，yaw/pitch 取自解算原始值
+    // （BIG_SMALL：item.gimbal_yaw 是相对底盘的两级关节角之和 θ_big+θ_small，沿用当前树
+    //   大 yaw 关节角，小 yaw 取差值；ROLL_GIMBAL：yaw_big 节点是世界大 yaw ψ_big，
+    //   item.gimbal_yaw 是世界总 yaw ψ_small，小 yaw 与 pitch 由 virtualAimToJoints 换算）
     req_tree.unlock();
     {
         const RobotTfTree::State st = cur_tree.saveState();
@@ -267,18 +267,17 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
         const rgr::RobotState& rs = ctx.rgr_state;
         const auto& sent = ctx.rgr_sent;
         vis.big_small.valid             = true;
-        vis.big_small.yaw_big_joint     = rs.yaw_big_joint;
+        // ROLL_GIMBAL 的 TF yaw_big 节点角是子模组世界大 yaw ψ_big = base_yaw + θ_big，
+        // 小 yaw 节点仍是关节角；与 ArmorVisualizer 的线段旋转使用同一语义。
+        vis.big_small.yaw_big_joint     = rs.yaw_big_azimuth;
         vis.big_small.yaw_small_joint   = rs.yaw_small_joint;
         vis.big_small.yaw_big_azimuth   = rs.yaw_big_azimuth;
         vis.big_small.yaw_small_azimuth = rs.yaw_small_azimuth;
         vis.big_small.small_ref_over_limit = ctx.split_diag.over_limit;
-        // 参考首元素：rgr_sent 记录实际下发的首元素目标。子模组当前语义下大 yaw 目标为
-        // **世界系方位角** psi_b（以其底盘反解 yaw controller_base_yaw 为基准），小 yaw 为
-        // 关节角。换算回本工程世界系：ψ_big* = psi_b - (controller_base_yaw - info_chassis_yaw)；
-        // ψ_small* = ψ_big* + θ_small*（关节角）；未下发时回退当前方位角。
+        // 参考首元素：大 yaw 直接记录下发的世界系方位角 ψ_big；小 yaw 目标为关节角，
+        // ψ_small* = ψ_big* + θ_small*。未下发时回退当前方位角。
         if (sent.valid) {
-            vis.big_small.big_ref_front =
-                sent.big_yaw_front - (rs.controller_base_yaw - rs.info_chassis_yaw);
+            vis.big_small.big_ref_front = sent.big_yaw_front;
             vis.big_small.small_ref_front = vis.big_small.big_ref_front + sent.small_yaw_front;
         } else {
             vis.big_small.big_ref_front = rs.yaw_big_azimuth;
