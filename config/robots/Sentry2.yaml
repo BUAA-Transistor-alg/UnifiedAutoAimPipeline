@@ -178,15 +178,14 @@ common:
         pitch_joint_offset_y: 0.0       # pitch 关节相对小 yaw 的 y 偏移（params.py o4）
         pitch_joint_offset_z: 0.1579
         # head = pitch 关节坐标系；以下为 imu / camera / muzzle 相对 head 的固定偏移
-        # （该机拆机后尚未标定 head 系偏移，当前均为 0；现场标定后按实测值填写）
         imu_offset_x: 0.0
         imu_offset_y: 0.0
-        imu_offset_z: 0.0
+        imu_offset_z: 0.08
         camera_offset_x: 0.0
-        camera_offset_y: 0.0
-        camera_offset_z: 0.0
+        camera_offset_y: 0.16
+        camera_offset_z: -0.045
         muzzle_offset_x: 0.0
-        muzzle_offset_y: 0.0
+        muzzle_offset_y: 0.20
         muzzle_offset_z: 0.0
 
       # ── tcrg::control::RobotController 构造与目标约束 ──
