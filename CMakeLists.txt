@@ -88,6 +88,21 @@ add_subdirectory(sub_module/TorqueControllerForRollGimbal
                  ${CMAKE_BINARY_DIR}/torque_controller_rollgimbal
                  EXCLUDE_FROM_ALL)
 
+# 子模组构建参数：与子模组 build_with_params.sh 的固定参数一致（仅作用于子模组目标，
+# 不影响主工程与其他子模组）。-O3 -DNDEBUG 由根构建的 Release 配置提供；这里补齐
+# -mavx2 -mtune=native -ffp-contract=off -fno-math-errno -funroll-loops 与共享库链接选项。
+# 目标：gimbal_backend_double / gimbal_backend_float（后端静态库）、gimbal_dynamics_c /
+# gimbal_control / device_ipc_c（共享库）、ipc_client（BirdCamLink 静态库）。
+set(TCRG_SUBMODULE_TARGETS gimbal_backend_double gimbal_backend_float
+    gimbal_dynamics_c gimbal_control device_ipc_c ipc_client)
+foreach(tcrg_target IN LISTS TCRG_SUBMODULE_TARGETS)
+    target_compile_options(${tcrg_target} PRIVATE
+        -mavx2 -mtune=native -ffp-contract=off -fno-math-errno -funroll-loops)
+endforeach()
+foreach(tcrg_target gimbal_dynamics_c device_ipc_c gimbal_control)
+    target_link_options(${tcrg_target} PRIVATE -ffp-contract=off)
+endforeach()
+
 # ── 公共源文件（通用类：基础设施 / 输入模式 / tf 树 / 弹道 / 输出模式）──
 set(COMMON_SOURCES
     src/common/PathResolver.cpp
