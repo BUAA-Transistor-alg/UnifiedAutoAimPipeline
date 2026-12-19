@@ -216,9 +216,9 @@ common:
         # 0.93 ⇒ 软限位约为 [-0.848, 0.801] rad，为锁定 roll 引起的关节换算余量与
         # 子模组目标限位留出边界。
         small_soft_limit_ratio: 0.93
-        planner_max_velocity: 1.0       # 大 yaw 平滑轨迹最大角速度（rad/s）
-        planner_max_acceleration: 3.0   # 最大角加速度（rad/s²）
-        planner_max_jerk: 10.0          # 最大角加速度变化率（rad/s³）
+        planner_max_velocity: 0.7       # 大 yaw 平滑轨迹最大角速度（rad/s）
+        planner_max_acceleration: 2.0   # 最大角加速度（rad/s²）
+        planner_max_jerk: 5.0          # 最大角加速度变化率（rad/s³）
         planner_substeps: 30            # 单步细化倍数（≥ 1；1 = 与子模组 Python 实现一致）
   # ── 云台解算参数 ──
   # 注：弹速不在此段，见文件末尾顶层 mcu_telemetry 段（初始值 + 更新开关）。
