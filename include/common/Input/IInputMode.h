@@ -69,8 +69,8 @@ struct ExtraInputInfo {
     // 关节角语义与子模组严格反解所用值一致（wrap 到 (−π, π]）；imu_euler 为 IMU 欧拉角
     // （BIG_SMALL 为原始包；ROLL_GIMBAL 为子模组标定后的头部欧拉角），不参与变换树/
     // 弹道/云台解算，只用于有效性判据、录制与显示。
-    // roll_angle 仅 ROLL_GIMBAL 填写：**控制器反馈的真实 roll 关节角**（变换树 roll 节点
-    // 每帧按该值更新，不使用固定锁定角）；BIG_SMALL 保持 NaN。
+    // roll_angle 仅 ROLL_GIMBAL 填写：**控制器运动学锁定 roll 角**（与子模组返回的底盘
+    // 姿态、关节角在同一模型下解算；变换树 roll 节点每帧按该值更新）；BIG_SMALL 保持 NaN。
     struct BigSmallYawPose {
         double yaw_big_pos     = kNaN;   // 大 yaw 关节角 θ_big（相对底盘，wrap 后）
         double yaw_small_pos   = kNaN;   // 小 yaw 关节角 θ_small（相对前一级，wrap 后）
@@ -78,7 +78,7 @@ struct ExtraInputInfo {
         double imu_euler_yaw   = kNaN;   // IMU 欧拉角
         double imu_euler_pitch = kNaN;
         double imu_euler_roll  = kNaN;
-        double roll_angle      = kNaN;   // ROLL_GIMBAL：真实 roll 关节角；BIG_SMALL 保持 NaN
+        double roll_angle      = kNaN;   // ROLL_GIMBAL：运动学锁定 roll 角；BIG_SMALL 保持 NaN
 
         bool valid() const {
             return std::isfinite(yaw_big_pos) && std::isfinite(yaw_small_pos) &&

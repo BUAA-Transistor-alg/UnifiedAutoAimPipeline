@@ -31,8 +31,8 @@
  *      单 yaw 构型下这 6 列为 NaN）
  *    （两包按原样还原；accepted 表示该帧当时是否成功加入流水线）
  *  - v4（22 列，在 v3 之后追加 1 列）：
- *    roll_angle（ROLL_GIMBAL 控制器反馈的真实 roll 关节角；其他构型为 NaN）
- *    v3 及更早的录制不含 roll 反馈，回放 ROLL_GIMBAL 构型时 TfTreeSync 会因 roll_angle 为
+ *    roll_angle（ROLL_GIMBAL 控制器运动学锁定 roll 角；其他构型为 NaN）
+ *    v3 及更早的录制不含 roll 角，回放 ROLL_GIMBAL 构型时 TfTreeSync 会因 roll_angle 为
  *    NaN 报错，不静默使用固定值。
  *
  * 当 skip_unaccepted_frames 为 true 时，accepted==0 的帧（录制时未成功加入
@@ -99,7 +99,7 @@ private:
     bool skip_unaccepted_frames_ = false;    // 跳过 accepted==0 的帧（v2）
     bool format_v2_ = false;                 // extra-info 文件是否为 v2 格式（首个数据行探测）
     bool format_v3_ = false;                 // extra-info 文件是否为 v3 格式（v2 + big_small 包）
-    bool format_v4_ = false;                 // extra-info 文件是否为 v4 格式（v3 + 真实 roll 角）
+    bool format_v4_ = false;                 // extra-info 文件是否为 v4 格式（v3 + roll 角）
     bool test_max_fps_ = false;              // 测试最大帧率：开启时 getFrameDelay() 返回 0
 
     void reOpenVideoFile();

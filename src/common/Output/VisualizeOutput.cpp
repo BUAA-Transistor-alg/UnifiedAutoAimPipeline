@@ -123,7 +123,7 @@ void drawGimbalYAxisOverlays(cv::Mat& img, const SequencePredictor::Result& seq,
         if (req_tree.isDualYaw()) {
             req_tree.setYawBig(st.yawBig);
             if (req_tree.isRollGimbal()) {
-                // 复现需要的云台位姿时使用当前树保存的真实 roll 关节角（与 TfTreeSync 同一来源）
+                // 复现需要的云台位姿时使用当前树保存的 roll 关节角（控制器运动学锁定 roll，与 TfTreeSync 同一来源）
                 req_tree.setRoll(st.roll);
                 const rgr::JointAim j = rgr::virtualAimToJoints(
                     item.gimbal_yaw, item.gimbal_pitch, st.yawBig, st.roll);
@@ -292,7 +292,7 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
         vis.big_small.split_soft_min    = ctx.split_diag.soft_min;
         vis.big_small.split_soft_max    = ctx.split_diag.soft_max;
         // 小 yaw 轴相对大 yaw 轴的有效偏移（大 yaw 系）：roll 节点位置 +
-        // Ry(当前真实 roll 角)·small yaw 节点位置（取变换树同一实现）
+        // Ry(当前 roll 角)·small yaw 节点位置（取变换树同一实现）
         vis.big_small.small_axis_offset = tree_.effectiveSmallYawAxisOffset();
     }
 

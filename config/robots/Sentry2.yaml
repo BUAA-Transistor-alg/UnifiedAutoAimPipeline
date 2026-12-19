@@ -159,9 +159,10 @@ common:
     # （psi_b = base_yaw + 大 yaw 关节角，任意有限值；子模组按底盘 yaw 及其导数外推换算为
     # 关节目标并自动补偿底盘旋转），不设旋转角限位；小 yaw、pitch 目标仍为关节角。
     # ⚠ 大 yaw 与小 yaw 都会实际出力；roll 已机械锁定，子模组在所有写入路径把 roll 设为
-    #   纯力矩 0 N·m；本工程 tf 的 roll 节点角每帧使用控制器反馈的真实 roll 关节角
-    #   （ExtraInputInfo.big_small.roll_angle），不使用配置固定值；roll_locked_angle 只作为
-    #   子模组标定一致性校验与无反馈（仿真）时的回退值。
+    #   纯力矩 0 N·m。子模组返回的底盘位姿与关节角在固定 roll 模式下解算；本工程 tf 的
+    #   roll 节点角使用同一运动学锁定 roll 角（ExtraInputInfo.big_small.roll_angle），由
+    #   roll_locked_angle 提供（构造时校验等于 kCalibratedRoll）；原始 MCU roll 反馈保留在
+    #   raw.mcu.angle[1] 供诊断。
     roll_gimbal:
       # ── 变换树各节点相对其父节点的固定偏移（单位：米；roll_locked_angle 单位 rad）──
       tf:
@@ -171,7 +172,7 @@ common:
         roll_joint_offset_x: 0.0        # roll 关节相对大 yaw 的 x 偏移
         roll_joint_offset_y: 0.09       # roll 关节相对大 yaw 的 y 偏移（params.py o2）
         roll_joint_offset_z: 0.039      # roll 关节相对大 yaw 的 z 偏移
-        roll_locked_angle: 0.0092934    # 子模组标定的等效锁定角（rad，绕 y 轴；= kCalibratedRoll；仅校验/回退）
+        roll_locked_angle: 0.0092934    # 子模组运动学锁定 roll 角（rad，绕 y 轴；= kCalibratedRoll；TF 与返回数据共用）
         small_yaw_joint_offset_x: 0.0   # 小 yaw 关节相对 roll 的 x 偏移
         small_yaw_joint_offset_y: 0.0   # 小 yaw 关节相对 roll 的 y 偏移（params.py o3）
         small_yaw_joint_offset_z: 0.0521

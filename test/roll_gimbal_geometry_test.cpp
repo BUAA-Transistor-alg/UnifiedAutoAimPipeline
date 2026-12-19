@@ -7,8 +7,8 @@
 // 检查项：
 //   1) 变换树：ROLL_GIMBAL 链 root -> world -> chassis -> yaw_big -> roll -> yaw_small
 //      -> pitch -> head -> (imu/camera/muzzle) 含 ROLL 节点，roll 角初始 0、由 setRoll
-//      写入真实反馈值，各节点位置 / 整链变换与配置 tf 几何一致；
-//      effectiveSmallYawAxisOffset() = roll 偏移 + Ry(当前真实 roll 角)·small yaw 偏移；
+//      写入控制器运动学锁定 roll 角，各节点位置 / 整链变换与配置 tf 几何一致；
+//      effectiveSmallYawAxisOffset() = roll 偏移 + Ry(当前 roll 角)·small yaw 偏移；
 //      setYawBig / setYawSmall / setRoll / setYaw 越界抛出 std::logic_error；saveState/restoreState；
 //   2) TfTreeSync：ROLL_GIMBAL 复用 big_small 包（single 包保持 NaN）写入树；
 //   3) GimbalSolver：ROLL_GIMBAL 走双 yaw 分支（isDualYaw/isRollGimbal），
@@ -204,7 +204,7 @@ void testTfTree(const RobotConfig& cfg, const RollGeom& g) {
     checkNear((double)rollEuler0[1], 0.0, 1e-7, "roll 节点欧拉角 pitch = 0");
     checkNear((double)rollEuler0[2], 0.0, 1e-7,
               "roll 节点初始 roll 角 = 0（不使用配置固定锁定角，等待每帧反馈写入）");
-    // 写入真实 roll 角后，节点与有效小 yaw 轴偏移随之更新
+    // 写入 roll 角后，节点与有效小 yaw 轴偏移随之更新
     tree.setRoll((float)g.r);
     const cv::Vec3f rollEuler = tree.manager().getNode(RobotTfTree::ROLL)->getEuler();
     checkNear((double)rollEuler[2], g.r, 1e-7, "setRoll 写入 roll 节点欧拉角 roll");
@@ -304,7 +304,7 @@ void testTfTreeMisuse() {
     check(tree.isLocked(), "restoreState 恢复上锁状态");
     checkNear((double)tree.yawBig(), 0.40, 1e-6, "restoreState 恢复 yawBig");
     checkNear((double)tree.yawSmall(), -0.20, 1e-6, "restoreState 恢复 yawSmall");
-    checkNear((double)tree.rollAngle(), 0.03, 1e-6, "restoreState 恢复真实 roll 角");
+    checkNear((double)tree.rollAngle(), 0.03, 1e-6, "restoreState 恢复 roll 角");
     checkNear((double)tree.manager().getNode(RobotTfTree::PITCH)->getEuler()[1], 0.08,
               1e-6, "restoreState 恢复 pitch");
     checkNear((double)tree.manager().getNode(RobotTfTree::CHASSIS)->getPosition()[0], 0.1,
@@ -327,7 +327,7 @@ void testTfTreeSync(const RollGeom& g) {
     info.big_small.imu_euler_yaw = 0.0;
     info.big_small.imu_euler_pitch = 0.0;
     info.big_small.imu_euler_roll = 0.0;
-    info.big_small.roll_angle = 0.0432;   // 控制器反馈的真实 roll 角
+    info.big_small.roll_angle = 0.0432;   // 控制器运动学锁定 roll 角
     check(!info.single.valid(), "ExtraInputInfo.single 包保持 NaN");
     check(info.big_small.valid(), "ExtraInputInfo.big_small 包有效");
     check(info.currentPackValid(YawMode::ROLL_GIMBAL), "ROLL_GIMBAL 当前包有效（含 roll_angle）");
@@ -337,22 +337,22 @@ void testTfTreeSync(const RollGeom& g) {
     checkNear((double)tree.yawBig(), 0.33, 1e-5, "TfTreeSync 写入大 yaw 关节角");
     checkNear((double)tree.yawSmall(), -0.19, 1e-5, "TfTreeSync 写入小 yaw 关节角");
     checkNear((double)tree.rollAngle(), 0.0432, 1e-5,
-              "TfTreeSync 写入控制器反馈的真实 roll 关节角");
+              "TfTreeSync 写入控制器 roll 角");
     checkNear((double)tree.manager().getNode(RobotTfTree::PITCH)->getEuler()[1], 0.07,
               1e-5, "TfTreeSync 写入 pitch 关节角");
     const cv::Vec3f chassis = tree.manager().getNode(RobotTfTree::CHASSIS)->getPosition();
     checkNear((double)chassis[0], 0.11, 1e-5, "TfTreeSync 写入 chassis x");
     checkNear((double)chassis[1], -0.22, 1e-5, "TfTreeSync 写入 chassis y");
 
-    // 第二帧换一个真实 roll 角：树与有效小 yaw 轴偏移必须跟着变化
+    // 第二帧换一个 roll 角：树与有效小 yaw 轴偏移必须跟着变化
     info.big_small.roll_angle = 0.0876;
     syncTreeFromExtraInfo(tree, info);
-    checkNear((double)tree.rollAngle(), 0.0876, 1e-5, "TfTreeSync 每帧更新真实 roll 角");
+    checkNear((double)tree.rollAngle(), 0.0876, 1e-5, "TfTreeSync 每帧更新 roll 角");
     {
         const Eigen::Vector3d expectedEff =
             g.roll + Ry(0.0876) * g.small;
         checkNearVec(toE(tree.effectiveSmallYawAxisOffset()), expectedEff, 1e-5,
-                     "effectiveSmallYawAxisOffset 随真实 roll 角更新");
+                     "effectiveSmallYawAxisOffset 随 roll 角更新");
     }
 
     // big_small 包未填充（NaN）时必须抛出 std::runtime_error
@@ -402,7 +402,7 @@ void testGimbalSolver(const RobotConfig& cfg, const RollGeom& g) {
     solver.setYawBig(yb);
     solver.setYawSmall(-0.25f);
     solver.setPitch(0.05f);
-    // 模拟 TfTreeSync 写入控制器反馈的真实 roll 关节角
+    // 模拟 TfTreeSync 写入控制器 roll 角
     solver.tree().setRoll((float)g.r);
     checkNear((double)solver.tree().rollAngle(), g.r, 1e-7,
               "GimbalSolver 内部树 rollAngle（真实反馈）");
@@ -659,7 +659,7 @@ void testSequencePredictor(const RobotConfig& cfg, const RollGeom& g) {
         tree.setChassisEuler((float)chassisYaw, (float)chassisPitch, (float)chassisRoll);
         tree.setYawBig((float)thetaBig);
         tree.setYawSmall((float)j.small_yaw);
-        tree.setRoll((float)g.r);   // 与状态包 roll_angle 一致的真实 roll 角
+        tree.setRoll((float)g.r);   // 与状态包 roll_angle 一致的控制器 roll 角
         tree.setPitch((float)j.pitch);
         tree.lockAndComputeCache();
         const Eigen::Vector3d actualDir = toE(tree.transformVector(

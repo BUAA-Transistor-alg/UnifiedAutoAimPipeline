@@ -7,29 +7,34 @@
 //     psi_b = base_yaw + 大 yaw 关节角（任意有限值，子模组按底盘 yaw 及其导数外推换算为
 //     关节目标，自动补偿底盘旋转）；小 yaw 与 pitch 为关节角。点间隔 10 ms，较短轴保持末点；
 //   - 状态：raw.mcu（原始 4 轴角度/速度/力矩/温度，顺序 big、roll、small、pitch）、
-//     raw.imu（标定前头部 IMU 欧拉角/陀螺）、raw.mpc（MpcSnapshot：solution.angle 为
-//     解算用三轴关节角；solution->base_yaw 为子模组反解底盘世界系 yaw；predicted_angle/
-//     target_window 为未来 10..200 ms 的三轴关节角）；
+//     raw.imu（标定前头部 IMU 欧拉角/陀螺）、raw.chassis（MpcChassisFilter：MPC 使用的
+//     底盘滤波链完整数据）、raw.mpc（MpcSnapshot：solution.angle/velocity 为 MPC 实际使用
+//     的三轴关节角与角速度，predicted_angle/target_window 为未来 10..200 ms 的三轴关节角）；
 //   - 拍摄控制：set_capture_control(shutter_release, lens_heater_enable)（流水线 fire → 快门）；
 //   - roll 已机械锁定，子模组在所有写入路径将 roll 设为纯力矩 0 N·m。
 //
-// 姿态来源约定（可逆算、与变换树严格一致）：
-//   1) 用子模组 field_calibration（device_ipc/field_calibration.hpp）把原始 MCU 关节与
-//      原始头部 IMU 转为标定后的关节与标定后 IMU 欧拉角；roll 固定为 kCalibratedRoll；
-//   2) 报告关节角优先取 mpc.solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch），
-//      无解算时取标定后的原始关节值；**roll 取控制器反馈的真实 roll 关节角**
-//      （raw.mcu.angle[1]，'标定前'原值）；仅无 MCU 反馈（仿真）时退回配置锁定角；
-//   3) 头部真实姿态 R_imu = Rz(imu.yaw)·Rx(imu.pitch)·Ry(imu.roll)（标定后，ZXY）；
-//      链 B(q) = Rz(θ_big)·Ry(r)·Rz(θ_small)·Rx(q_pitch)（r = 真实 roll 角）；底盘姿态
-//      R0 = R_imu·B(q)^T，分解为 ZXY 欧拉角作为 chassis_yaw/pitch/roll（构造上保证树头部
-//      姿态 = 标定 IMU 姿态）；
-//   4) 本工程世界方位角按虚拟纯 yaw 链定义：ψ_big = info_chassis_yaw + θ_big，
+// 姿态与状态来源约定（全部取子模组返回数据，与变换树一致）：
+//   1) 底盘姿态取返回的 State::chassis（PoseTracker 滤波与修正后的结果）：
+//      R0 = R_G(λ, γ) · Rz(ψ)，其中 λ = slope_angle、γ = slope_direction、ψ = base_yaw；
+//      分解为 ZXY 欧拉角写入 info_chassis_yaw/pitch/roll，供 TF、弹道解算与可视化使用。
+//      controller_base_yaw = base_yaw（多圈连续，子模组大 yaw 世界系目标的换算基准）。
+//   2) 报告关节角取 mpc.solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch），
+//      角速度取 mpc.solution->velocity（与 MPC 同源）；无解算时使用 field_calibration
+//      标定后的原始关节反馈。
+//   3) 返回的底盘姿态与关节由子模组在锁定 roll 角 r = kCalibratedRoll 的链条上解算
+//      （PoseTracker 的固定 roll 模式；修正后的底盘、关节与残余旋转共同复现标定 IMU 姿态）：
+//      R_head = R0 · Rz(θ_big) · Ry(r) · Rz(θ_small) · Rx(q_pitch)。
+//      本工程 TF 的 roll 节点使用同一 r（roll_locked_angle，构造时校验等于 kCalibratedRoll），
+//      与同一组返回状态组合后 head 姿态与子模组模型严格一致；raw.mcu.angle[1] 的原始 roll
+//      反馈保留在 raw 中供诊断。
+//   4) 本工程 TF 世界方位角按虚拟纯 yaw 链定义：ψ_big = info_chassis_yaw + θ_big，
 //      ψ_small = info_chassis_yaw + θ_big + θ_small（拆分器/可视化/火控用；输出目标换算经
-//      RollGimbalKinematics 精确考虑 roll）。
-//   5) 子模组对“世界系大 yaw 目标”的换算基准是它自己的底盘反解 yaw（solution->base_yaw，
-//      滤波后、吸收后的值）；本工程 TF 的底盘 yaw（info_chassis_yaw）由标定 IMU + 报告
-//      关节（含真实 roll）反解。两者定义差 delta = controller_base_yaw - info_chassis_yaw；
-//      下发大 yaw 世界系目标时加 delta，换算回本工程世界系即一致。
+//      RollGimbalKinematics 精确考虑 roll）。底盘有坡度时 info_chassis_yaw（ZXY 分解的
+//      yaw）与 base_yaw（绕坡面法向的 yaw）相差一个随坡度变化的量。
+//   5) 子模组大 yaw 世界系目标以 base_yaw 为基准：psi_b = base_yaw + 大 yaw 关节角。
+//      下发大 yaw 世界系目标时加 delta = controller_base_yaw - info_chassis_yaw，将本工程
+//      TF 方位角换算到该基准；小 yaw / pitch 关节目标经 RollGimbalKinematics 计算。
+//   6) 标定后的头部 IMU 欧拉角仅用于显示与记录，不参与底盘位姿解算。
 //   ExtraInputInfo 复用 big_small 包（single 包保持 NaN）；未使用的语义不混用。
 #ifndef RGR_ROBOT_STATE_FOR_ROLL_GIMBAL_H
 #define RGR_ROBOT_STATE_FOR_ROLL_GIMBAL_H
@@ -48,19 +53,22 @@ namespace rgr {
 // ── ROLL_GIMBAL 状态包 ──
 struct RobotState {
     bool valid = false;   // MCU 收到过有效数据（raw.mcu.valid）
-    bool ready = false;   // MCU 与 IMU 都收到过有效数据（可反解底盘姿态）
+    bool ready = false;   // MCU 与 IMU 都收到过有效数据（原始反馈就绪）
     bool simulated = false;  // 子模组离线仿真（无反馈，仅解算数据）
 
-    // 底盘姿态（ZXY 欧拉角，与 ExtraInputInfo / 变换树同一约定）
+    // 底盘姿态（ZXY 欧拉角，与 ExtraInputInfo / 变换树同一约定）：由返回的
+    // State::chassis（base_yaw、slope_angle、slope_direction）按 R0 = R_G(λ, γ)·Rz(ψ)
+    // 分解得到，不使用原始 IMU 与关节自行反解。
     double info_chassis_yaw = 0.0, info_chassis_pitch = 0.0, info_chassis_roll = 0.0;
-    // 子模组反解底盘世界系 yaw（多圈连续，solution->base_yaw；无解算时回退 info_chassis_yaw）：
-    // 子模组把大 yaw 世界系目标 psi_b 换算为关节目标时以它为基准。
+    // 返回的 State::chassis.base_yaw（底盘对地 yaw，多圈连续）：子模组把大 yaw 世界系目标
+    // psi_b 换算为关节目标时以它为基准；无解算时为 0。
     double controller_base_yaw = 0.0;
     // 底盘世界坐标（米）：子模组无平动观测量，恒为 0（世界原点取在底盘上）
     double chassis_x = 0.0, chassis_y = 0.0, chassis_z = 0.0;
 
-    // 报告关节角（rad）：roll 为控制器反馈的真实 roll 关节角（无反馈时为配置回退值）；
-    // 大 yaw 有解算时为连续多圈值
+    // 报告关节角（rad）：优先取 solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch）；
+    // roll 为子模组运动学锁定 roll 角（roll_locked_angle，与返回底盘/关节同一模型解算），
+    // 原始 MCU roll 保留在 raw.mcu.angle[1]。
     double yaw_big_joint = 0.0;
     double yaw_small_joint = 0.0;
     double pitch_joint = 0.0;
@@ -68,11 +76,12 @@ struct RobotState {
     // 关节角速度（rad/s；优先取 solution->velocity，否则取标定后的原始反馈）
     double yaw_big_velocity = 0.0, yaw_small_velocity = 0.0, pitch_velocity = 0.0;
 
-    // 虚拟世界方位角（多圈连续；ψ_big = chassis_yaw + θ_big，ψ_small = ψ_big + θ_small）
+    // 本工程 TF 世界虚拟方位角（多圈连续；ψ_big = info_chassis_yaw + θ_big，
+    // ψ_small = ψ_big + θ_small）
     double yaw_big_azimuth = 0.0;
     double yaw_small_azimuth = 0.0;
 
-    // 标定后的头部 IMU 欧拉角（ZXY，rad）
+    // 标定后的头部 IMU 欧拉角（ZXY，rad；仅用于显示/记录，不参与底盘位姿解算）
     double imu_euler_yaw = 0.0, imu_euler_pitch = 0.0, imu_euler_roll = 0.0;
 
     // MCU 状态位
@@ -88,8 +97,8 @@ struct RobotState {
     tcrg::control::RobotController::State raw;
 };
 
-// 子模组状态 → 本项目状态包（唯一转换点；roll_fallback 仅用于无 MCU 反馈的仿真/回退，
-// 真实反馈存在时 roll 取 st.mcu.angle[1]）
+// 子模组状态 → 本项目状态包（唯一转换点；roll_fallback 为控制器运动学锁定 roll 角，
+// 传配置 roll_locked_angle，构造时已校验等于子模组 kCalibratedRoll；与返回底盘/关节配套使用）
 RobotState toRobotState(const tcrg::control::RobotController::State& st,
                         double roll_fallback);
 
@@ -115,7 +124,7 @@ public:
     /// 目标序列间隔（秒），= roll_gimbal.robot_controller.dt_control（0.01）
     double dtControl() const { return dt_control_; }
 
-    /// 当前状态快照（线程安全：内部 getState 自带锁；首次就绪时记录接管姿态）
+    /// 当前状态快照（线程安全：内部 getState 自带锁；首次收到解算时记录接管姿态）
     RobotState state();
     /// 供 CameraInputMode 的后台采样线程使用
     ExtraInputInfo sampleExtraInfo();

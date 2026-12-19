@@ -271,7 +271,7 @@ SequencePredictor::snapshotFromRollGimbal(const rgr::RobotState& st,
     in.info = rgr::toExtraInputInfo(st);
     in.bullet_velocity     = bullet_velocity;
     in.auto_aim_switch     = (st.tracking_switch == 1);
-    // 底盘 yaw 修正项：严格反解的 chassis 欧拉 yaw（ZXY，与树的 chassis 欧拉角同一约定）
+    // 底盘 yaw 修正项：返回底盘位姿分解出的 chassis 欧拉 yaw（ZXY，与树的 chassis 欧拉角同一约定）
     in.chassis_yaw_correction = st.info_chassis_yaw;
     // 控制器 solution->predicted_angle 的大 yaw 关节角序列（行 i 对应 (i+1)·dt_control）
     in.pred_big_joint_seq     = st.pred_big_joint_seq;

@@ -6,7 +6,7 @@
 // 该帧信息同步进自己那棵 RobotTfTree，因此**统一走本文件的两个函数**：
 //   - 按 RobotConfig 的构型取对应包（不会把单 yaw 的关节角按双 yaw 语义写进树）；
 //   - 两种双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）共用 big_small 包（θ_big / θ_small /
-//     pitch）；ROLL_GIMBAL 额外要求包内 roll_angle 为有限值（控制器反馈的真实 roll 关节角，
+//     pitch）；ROLL_GIMBAL 额外要求包内 roll_angle 为有限值（控制器运动学锁定 roll 角，
 //     写入树 roll 节点）；BIG_SMALL 不使用该字段；
 //   - 当前构型包为 NaN（未填充/构型不匹配：例如用单 yaw 录制的 v2 视频回放双 yaw
 //     构型）时**立刻抛出 std::runtime_error**，避免用 NaN 算出一条看似正常的姿态。
@@ -64,7 +64,7 @@ inline void applyExtraInputInfoToTree(RobotTfTree& tree, const ExtraInputInfo& i
                 throw std::runtime_error(
                     "TfTreeSync: 当前为 ROLL_GIMBAL 构型（common.big_small_yaw.mode = "
                     "roll_gimbal），但本帧 ExtraInputInfo.big_small.roll_angle 未填充（NaN）"
-                    "——控制器真实 roll 角缺失（v3 及更早的录制不含该列）");
+                    "——控制器 roll 角缺失（v3 及更早的录制不含该列）");
             }
             tree.setRoll((float)info.big_small.roll_angle);
         }

@@ -73,7 +73,7 @@ void VideoInputMode::parseExtraInputInfoFile() {
         }
 
         // 格式探测（按列数，优先取更长的新格式）：
-        //   v4 = 22 列（v3 + 真实 roll 角 1 列，ROLL_GIMBAL 用）；
+        //   v4 = 22 列（v3 + roll 角 1 列，ROLL_GIMBAL 用）；
         //   v3 = 21 列（v2 + big_small 包 6 列，BIG_SMALL / ROLL_GIMBAL 共用，后者无 roll 角）；
         //   v2 = 15 列（单 yaw 包 11 列）；v1 = 原 8 列（frame_index dt x y z yaw pitch roll）
         if (!format_detected) {
@@ -118,7 +118,7 @@ void VideoInputMode::parseExtraInputInfoFile() {
                 entry.full_info.big_small.imu_euler_roll  = stod(tokens[19]);
                 entry.full_info.big_small.pitch_angle     = stod(tokens[20]);
                 if (format_v4_) {
-                    // v4：ROLL_GIMBAL 控制器反馈的真实 roll 关节角（其他构型录制为 nan）
+                    // v4：ROLL_GIMBAL 控制器运动学锁定 roll 角（其他构型录制为 nan）
                     entry.full_info.big_small.roll_angle = stod(tokens[21]);
                 }
 

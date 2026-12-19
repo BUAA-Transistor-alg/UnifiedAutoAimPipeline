@@ -81,7 +81,7 @@ struct ArmorVisualizationData {
         double split_theta_small_max_abs = 0.0;
         double split_soft_min = 0.0, split_soft_max = 0.0;
         // 小 yaw 轴相对大 yaw 轴的有效偏移（大 yaw 系，米；ROLL_GIMBAL 含 roll 节点
-        // 位置与当前真实 roll 角旋转 Ry(roll)·small yaw 偏移）
+        // 位置与当前 roll 角旋转 Ry(roll)·small yaw 偏移）
         cv::Vec3f small_axis_offset = cv::Vec3f(0.0f, 0.0f, 0.0f);
     } big_small;
 

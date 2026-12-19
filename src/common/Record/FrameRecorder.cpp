@@ -77,7 +77,7 @@ bool FrameRecorder::start() {
                   " bs_imu_euler_roll bs_pitch_angle bs_roll_angle\n";
     info_file_ << "# 列 4..14 = 单 yaw 包（ExtraInputInfo::single；BIG_SMALL / ROLL_GIMBAL 双 yaw 构型写 nan）"
                   "；列 15..20 = big_small 包（ExtraInputInfo::big_small；BIG_SMALL / ROLL_GIMBAL 共用，单 yaw 构型写 nan）"
-                  "；列 21 = ROLL_GIMBAL 控制器反馈的真实 roll 关节角（其他构型写 nan）\n";
+                  "；列 21 = ROLL_GIMBAL 控制器运动学锁定 roll 角（其他构型写 nan）\n";
 
     started_ = true;
     stopped_no_space_ = false;

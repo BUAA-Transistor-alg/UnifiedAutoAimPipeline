@@ -29,13 +29,6 @@ Mat3 mul(const Mat3& a, const Mat3& b) {
     return r;
 }
 
-Mat3 transpose(const Mat3& a) {
-    Mat3 r;
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) r.m[i][j] = a.m[j][i];
-    return r;
-}
-
 Mat3 rotZ(double a) {
     const double c = std::cos(a), s = std::sin(a);
     return Mat3{{{c, -s, 0.0}, {s, c, 0.0}, {0.0, 0.0, 1.0}}};
@@ -44,21 +37,6 @@ Mat3 rotZ(double a) {
 Mat3 rotY(double a) {
     const double c = std::cos(a), s = std::sin(a);
     return Mat3{{{c, 0.0, s}, {0.0, 1.0, 0.0}, {-s, 0.0, c}}};
-}
-
-Mat3 rotX(double a) {
-    const double c = std::cos(a), s = std::sin(a);
-    return Mat3{{{1.0, 0.0, 0.0}, {0.0, c, -s}, {0.0, s, c}}};
-}
-
-// 标定后的 IMU 欧拉角 → 旋转矩阵（ZXY）
-Mat3 imuRotation(double yaw, double pitch, double roll) {
-    return mul(rotZ(yaw), mul(rotX(pitch), rotY(roll)));
-}
-
-// 关节链 B(q) = Rz(θ_big)·Ry(r)·Rz(θ_small)·Rx(q_pitch)
-Mat3 jointChainRotation(double big, double roll_locked, double small, double pitch) {
-    return mul(rotZ(big), mul(rotY(roll_locked), mul(rotZ(small), rotX(pitch))));
 }
 
 // R → ZXY 欧拉角（与 CoordinateTransform::rotationMatrixToEuler 同一分解）
@@ -107,10 +85,11 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
     s.valid = st.mcu.valid;
     s.ready = st.mcu.valid && st.imu.valid;
     s.simulated = st.mpc.simulated;
-    // roll 使用控制器反馈的真实关节角（MCU 原始 roll 位置）；无反馈（仿真）时用配置回退值
-    s.roll_joint = st.mcu.valid ? st.mcu.angle[1] : roll_fallback;
+    // 返回的底盘、关节与修正旋转在子模组运动学锁定 roll 角下解算；TF 使用同一锁定角。
+    // 原始 MCU roll 反馈保留在 raw.mcu.angle[1]，不进入 TF 运动学链。
+    s.roll_joint = roll_fallback;
 
-    // ── 1. 原始 MCU 关节/IMU → 标定后关节与标定后 IMU 欧拉角（与子模组 field_calibration 一致）──
+    // ── 1. 标定后的头部 IMU 欧拉角（仅用于显示/记录，不参与底盘位姿解算）──
     tcrg::device::ImuMeasurement imu{st.imu.euler_yaw, st.imu.euler_pitch, st.imu.euler_roll,
                                      st.imu.gx, st.imu.gy, st.imu.gz};
     tcrg::device::JointMeasurement calibrated;
@@ -125,14 +104,10 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
         s.imu_euler_roll = imu.euler_roll;
     }
 
-    // ── 2. 报告关节角：有解算取 solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch），
-    //       否则取标定后的原始关节。子模组 RobotController 为强制控制：反馈缺失/异常时仍以
-    //       最近有效状态继续解算并保持 Active，因此此时也以解算值为准；仅仿真无反馈时同理。 ──
+    // ── 2. 报告关节角：取返回的 mpc.solution->angle / velocity（MPC 实际使用的三轴关节
+    //       状态；大 yaw 连续多圈 / 小 yaw / 标定 pitch）。无解算时退回标定后的原始关节。 ──
     const bool have_solution = st.mpc.solution.has_value();
-    const bool use_solution =
-        have_solution && (s.ready || s.simulated ||
-                          st.mpc.state == tcrg::control::MpcState::Active);
-    if (use_solution) {
+    if (have_solution) {
         const auto& sol = *st.mpc.solution;
         s.yaw_big_joint = sol.angle[0];
         s.yaw_small_joint = sol.angle[1];
@@ -149,23 +124,18 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
         s.pitch_velocity = calibrated.velocity[3];
     }
 
-    // ── 3. 底盘姿态：R0 = R_imu · B(q)^T（构造上树头部姿态 == 标定 IMU 姿态）──
-    if (s.ready) {
-        const Mat3 R_imu = imuRotation(s.imu_euler_yaw, s.imu_euler_pitch, s.imu_euler_roll);
-        const Mat3 B = jointChainRotation(s.yaw_big_joint, s.roll_joint,
-                                          s.yaw_small_joint, s.pitch_joint);
-        const Mat3 R0 = mul(R_imu, transpose(B));
+    // ── 3. 底盘姿态：直接取返回的 State::chassis（PoseTracker 滤波并修正后的结果）──
+    //   R0 = R_G(λ, γ) · Rz(ψ) = Rz(γ) · Ry(λ) · Rz(ψ − γ)，再分解为 TF 使用的 ZXY 欧拉角。
+    s.controller_base_yaw = st.chassis.base_yaw;
+    {
+        const double slope = st.chassis.slope_angle;
+        const double direction = st.chassis.slope_direction;
+        const Mat3 R0 = mul(rotZ(direction),
+                            mul(rotY(slope), rotZ(st.chassis.base_yaw - direction)));
         zxyFromRotation(R0, s.info_chassis_yaw, s.info_chassis_pitch, s.info_chassis_roll);
-    } else if (have_solution) {
-        // 反馈缺失（强制控制继续解算）：IMU 不可用，无法反解底盘；沿用子模组底盘反解 yaw，
-        // 使世界方位角与大 yaw 目标换算基准保持一致。
-        s.info_chassis_yaw = st.mpc.solution->base_yaw;
     }
 
-    // ── 3b. 子模组底盘反解 yaw（大 yaw 世界系目标的换算基准；无解算时与 chassis_yaw 一致）──
-    s.controller_base_yaw = have_solution ? st.mpc.solution->base_yaw : s.info_chassis_yaw;
-
-    // ── 4. 虚拟世界方位角（本工程 TF 底盘系）──
+    // ── 4. 本工程 TF 世界虚拟方位角 ──
     s.yaw_big_azimuth = s.info_chassis_yaw + s.yaw_big_joint;
     s.yaw_small_azimuth = s.yaw_big_azimuth + s.yaw_small_joint;
 
@@ -206,7 +176,7 @@ ExtraInputInfo toExtraInputInfo(const RobotState& st) {
     info.big_small.imu_euler_yaw = st.imu_euler_yaw;
     info.big_small.imu_euler_pitch = st.imu_euler_pitch;
     info.big_small.imu_euler_roll = st.imu_euler_roll;
-    info.big_small.roll_angle = st.roll_joint;   // 控制器反馈的真实 roll 关节角
+    info.big_small.roll_angle = st.roll_joint;   // 控制器运动学锁定 roll 角（与返回底盘/关节同一模型）
     return info;
 }
 
@@ -242,7 +212,7 @@ RobotControllerAdapter::~RobotControllerAdapter() {
 RobotState RobotControllerAdapter::state() {
     RobotState s = toRobotState(rc_->getState(), params_.tf.rollLockedAngle);
     std::lock_guard<std::mutex> lock(takeover_mtx_);
-    if (!has_takeover_ && (s.ready || (simulate_ && s.raw.mpc.solution.has_value()))) {
+    if (!has_takeover_ && s.raw.mpc.solution.has_value()) {
         takeover_big_ = s.yaw_big_joint;
         takeover_small_ = s.yaw_small_joint;
         takeover_pitch_ = s.pitch_joint;
@@ -272,7 +242,7 @@ void RobotControllerAdapter::stop() {
     const auto& lim = params_.robotController.targetLimits;
     const auto st0 = rc_->getState();
     const RobotState current = toRobotState(st0, roll);
-    const bool can_control = current.ready;
+    const bool can_control = current.raw.mpc.solution.has_value() || current.ready;
 
     if (can_control) {
         double tb = current.yaw_big_joint;

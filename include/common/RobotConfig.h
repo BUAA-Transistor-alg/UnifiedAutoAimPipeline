@@ -391,7 +391,7 @@ public:
                 float bigYawOffsetX, bigYawOffsetY, bigYawOffsetZ;
                 // roll 关节相对大 yaw 的固定位置（米，大 yaw 系）
                 float rollOffsetX, rollOffsetY, rollOffsetZ;
-                // 锁定 roll 角（rad，绕 y 轴，ZXY 的 roll 分量；须与子模组 kCalibratedRoll 一致）
+                // 运动学锁定 roll 角（rad，绕 y 轴；子模组返回底盘/关节与 TF roll 节点共用，须等于 kCalibratedRoll）
                 double rollLockedAngle;
                 // 小 yaw 关节相对 roll 的固定位置（米，roll 系）
                 float smallYawOffsetX, smallYawOffsetY, smallYawOffsetZ;

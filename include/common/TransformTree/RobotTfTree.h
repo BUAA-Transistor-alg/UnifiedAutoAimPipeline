@@ -23,8 +23,8 @@
 //        「云台瞄准方向」由两级之和决定（θ_big + θ_small），见 GimbalSolver。
 //   - YawMode::ROLL_GIMBAL（大/小双 yaw + roll）：
 //        root -> world -> chassis -> yaw_big -> roll -> yaw_small -> pitch -> head -> (imu, camera, muzzle)
-//        roll 节点欧拉角 (0, 0, roll)（绕 y 轴），roll 角由 setRoll 每帧写入**控制器反馈的
-//        真实 roll 关节角**（ExtraInputInfo::big_small.roll_angle，不使用固定锁定角）；
+//        roll 节点欧拉角 (0, 0, roll)（绕 y 轴），roll 角由 setRoll 每帧写入**控制器运动学
+//        锁定 roll 角**（ExtraInputInfo::big_small.roll_angle，与子模组返回底盘/关节同一模型）；
 //        roll / yaw_small / pitch 节点位置均取配置的 3D 关节偏移；
 //        yaw_big（setYawBig）/ yaw_small（setYawSmall）语义与 BIG_SMALL 相同（θ_big / θ_small）。
 //
@@ -62,7 +62,7 @@ public:
     float yawBig() const;      // 双 yaw：大 yaw 关节角
     float yawSmall() const;    // 双 yaw：小 yaw 关节角
 
-    // ROLL_GIMBAL 专用：roll 关节角（绕 y 轴，rad；控制器反馈的真实值，每帧由 TfTreeSync 写入）
+    // ROLL_GIMBAL 专用：roll 关节角（绕 y 轴，rad；控制器运动学锁定值，每帧由 TfTreeSync 写入）
     void setRoll(float roll);
     float rollAngle() const;
 
@@ -79,7 +79,7 @@ public:
     //   SINGLE     ：零向量；
     //   BIG_SMALL  ：small yaw 节点位置（= 配置小 yaw 轴偏移）；
     //   ROLL_GIMBAL：roll 节点位置 + Ry(当前 roll 关节角)·small yaw 节点位置
-    //                （随 setRoll 写入的真实 roll 角实时变化）。
+    //                （随 setRoll 写入的 roll 角实时变化）。
     cv::Vec3f effectiveSmallYawAxisOffset() const;
 
     void unlock();

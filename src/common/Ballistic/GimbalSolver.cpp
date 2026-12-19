@@ -128,8 +128,8 @@ void GimbalSolver::setYawSmall(float yaw_small) {
 //     p_big + Rz(θ_big)·p_small_eff
 // （p_big = yaw_big 节点相对 chassis 的位置，p_small_eff =
 //   RobotTfTree::effectiveSmallYawAxisOffset()：BIG_SMALL 为 yaw_small 节点相对 yaw_big
-//   的位置；ROLL_GIMBAL 为 roll 偏移 + Ry(当前真实 roll 角)·yaw_small 相对 roll 的偏移，
-//   随控制器反馈的 roll 角每帧变化；二者都随大 yaw 旋转）。
+//   的位置；ROLL_GIMBAL 为 roll 偏移 + Ry(当前运动学锁定 roll 角)·yaw_small 相对 roll 的偏移，
+//   每帧按 TfTreeSync 写入的 roll 角计算；二者都随大 yaw 旋转）。
 // 由于 pitch 及以下全部位于 yaw_small 之下，把旋转中心这样取定后，
 // 「绕虚拟总角 θ_big+θ_small 旋转」的表达式与单 yaw 构型完全同形，解算公式无需修改。
 // ============================================================================

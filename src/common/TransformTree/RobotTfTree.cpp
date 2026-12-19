@@ -65,7 +65,7 @@ RobotTfTree::RobotTfTree() {
         manager_.setPosition(YAW_BIG, o.bigYawOffsetX, o.bigYawOffsetY, o.bigYawOffsetZ);
         manager_.setEuler(YAW_BIG, 0.0f, 0.0f, 0.0f);
         // roll 节点：位置 = 配置的 roll 关节偏移（相对 yaw_big）；欧拉角初值 (0,0,0)，
-        // 每帧由 TfTreeSync 按 ExtraInputInfo.big_small.roll_angle（控制器真实反馈）写入
+        // 每帧由 TfTreeSync 按 ExtraInputInfo.big_small.roll_angle（控制器运动学锁定 roll）写入
         manager_.setPosition(ROLL, o.rollOffsetX, o.rollOffsetY, o.rollOffsetZ);
         manager_.setEuler(ROLL, 0.0f, 0.0f, 0.0f);
         // 小 yaw 节点：位置 = 相对 roll 的偏移，欧拉角由 setYawSmall 设置
@@ -253,7 +253,7 @@ cv::Vec3f RobotTfTree::effectiveSmallYawAxisOffset() const {
     if (!rollNode || !smallNode) return cv::Vec3f(0.0f, 0.0f, 0.0f);
     const cv::Vec3f pr = rollNode->getPosition();
     const cv::Vec3f ps = smallNode->getPosition();
-    const float r = rollNode->getEuler()[2];   // 当前 roll 关节角（反馈真实值）
+    const float r = rollNode->getEuler()[2];   // 当前 roll 关节角（控制器运动学锁定 roll）
     const float cr = std::cos(r);
     const float sr = std::sin(r);
     return cv::Vec3f(pr[0] + cr * ps[0] + sr * ps[2],

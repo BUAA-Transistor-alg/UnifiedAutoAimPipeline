@@ -299,9 +299,9 @@ public:
 
     /// 新构型（roll_gimbal，common.big_small_yaw.mode = roll_gimbal）状态包输入版本。
     /// 与其他版本互不混用（各自只读自己那套包）：
-    ///   - 树同步用 big_small 包（θ_big / θ_small / pitch；ROLL_GIMBAL 复用该包，
-    ///     roll 锁定角为配置常量，不在包内）；
-    ///   - item.yaw 的底盘修正项取严格反解的 chassis 欧拉 yaw（与 BIG_SMALL 相同）；
+    ///   - 树同步用 big_small 包（θ_big / θ_small / pitch；ROLL_GIMBAL 复用该包，并填写
+    ///     控制器运动学锁定 roll 角 roll_angle）；
+    ///   - item.yaw 的底盘修正项取返回底盘位姿分解出的 chassis 欧拉 yaw；
     ///   - 逐预测点的大 yaw 关节角 θ_big(t) 取控制器 MPC 预测大 yaw 关节角序列
     ///     pred_big_joint_seq（序列行 i 对应 (i+1)·dt_control，线性插值 + 末值保持）；
     ///     不可用时退回上一轮解算所用的 θ_big 序列，再没有则用当帧实测 θ_big；
@@ -443,7 +443,8 @@ private:
         bool   auto_aim_switch = false;
         // item.yaw 的底盘 yaw 修正项：
         //   SINGLE    ：imu_euler_yaw − yaw_pos（原式）；
-        //   双 yaw    ：严格反解的 chassis 欧拉 yaw（与树的底盘欧拉角同一约定）
+        //   BIG_SMALL ：严格反解的 chassis 欧拉 yaw（与树的底盘欧拉角同一约定）；
+        //   ROLL_GIMBAL：返回底盘位姿分解出的 chassis 欧拉 yaw
         double chassis_yaw_correction = 0.0;
         // 双 yaw 构型：MPC 预测的大 yaw 世界方位角序列（BIG_SMALL；长度 N、步长 dt_control），
         // 空 = 不可用

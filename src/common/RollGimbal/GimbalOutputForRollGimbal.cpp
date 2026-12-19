@@ -86,7 +86,7 @@ void GimbalOutputForRollGimbal::convertToJoints(const RobotState& st,
         // 世界虚拟方位角 → 相对底盘的关节角（仅用于小 yaw / pitch 的精确链换算）
         const double theta_big_cont = big_azimuth[i] - st.info_chassis_yaw;
         const double phi = small_azimuth[i] - st.info_chassis_yaw;
-        // roll 使用本帧控制器反馈的真实 roll 关节角（st.roll_joint），不使用固定配置值
+        // roll 使用控制器运动学锁定 roll 角（st.roll_joint，= roll_locked_angle，与返回底盘/关节同一模型）
         const JointAim j = virtualAimToJoints(phi, virtual_pitch[i], theta_big_cont, st.roll_joint);
         // 子模组语义：大 yaw 目标为世界系方位角（任意有限值，子模组按底盘 yaw 外推换算为
         // 关节目标并自动补偿底盘旋转）；小 yaw / pitch 仍为关节角并夹取到目标限位。
