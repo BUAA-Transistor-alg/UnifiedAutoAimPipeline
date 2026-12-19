@@ -690,7 +690,10 @@ int main() {
                 for (double th : slo.theta_small_seq) {
                     soft_ok = soft_ok && th >= soft_min - 1e-9 && th <= soft_max + 1e-9;
                 }
-                check(soft_ok, tag + "：扫描段拆分器 θ_small 在软限位内");
+                check(soft_ok, tag + "：扫描段 θ_small 在软限位内");
+                check(std::all_of(slo.theta_small_seq.begin(), slo.theta_small_seq.end(),
+                                  [](double th) { return std::fabs(th) <= 1e-12; }),
+                      tag + "：扫描段大/小 yaw 共用同一世界方位角（θ_small = 0，不经过拆分器）");
                 // 未触发 pitch 限幅的点：下发关节复现的虚拟 θ_small = 拆分器 θ_small
                 bool recon_ok = true;
                 for (int i = 0; i < N; ++i) {
@@ -706,7 +709,7 @@ int main() {
                         std::remainder(va.total_yaw_joint - big_joint, 2.0 * M_PI);
                     if (std::fabs(delta - slo.theta_small_seq[(size_t)i]) > 1e-9) recon_ok = false;
                 }
-                check(recon_ok, tag + "：扫描段未限幅点下发关节复现拆分器 θ_small");
+                check(recon_ok, tag + "：扫描段未限幅点下发关节复现共用世界方位角（θ_small = 0）");
                 return slo;
             };
             const auto scan0 = scan_check_frame("哨兵扫描首帧");

@@ -27,8 +27,9 @@
 // 下发快门 = fire_out.front()。
 //
 // 无有效预测：清空 last_ / split_diag / fire_out；未开启哨兵扫描时保持当前关节并关闭快门；
-// 开启哨兵扫描时保持段用 last_valid_*（无则当前关节），扫描段用哨兵生成的虚拟方位角 /
-// 虚拟 pitch 序列经拆分器与运动学换算成关节目标（三轴等长），两段快门均为 false。
+// 开启哨兵扫描时保持段用 last_valid_*（无则当前关节）；扫描段与 BIG_SMALL 扫描路径一致，
+// 大 yaw / 小 yaw 共用哨兵生成的同一条世界虚拟方位角序列，再经运动学换算成关节目标
+// （三轴等长），不经过拆分器；两段快门均为 false。
 // 无目标持续超过一个规划时域后复位拆分器的跨帧状态。
 #ifndef RGR_GIMBAL_OUTPUT_FOR_ROLL_GIMBAL_H
 #define RGR_GIMBAL_OUTPUT_FOR_ROLL_GIMBAL_H

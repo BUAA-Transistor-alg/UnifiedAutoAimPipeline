@@ -270,24 +270,23 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
             const int n = std::max(1, scan_seq_points_);
             std::vector<double> big_seq, small_seq, pitch_seq;
             if (sentry_.scanning()) {
-                // 扫描段：哨兵生成世界虚拟方位角序列 + 虚拟 pitch 序列，经拆分器与
-                // 运动学换算：大 yaw 目标为世界系方位角，小 yaw / pitch 为关节目标（等长）
+                // 扫描段：与 BIG_SMALL 扫描路径一致，大 yaw / 小 yaw 共用哨兵生成的同一条
+                // 世界虚拟方位角序列（回中目标为 0 ⇒ 小 yaw 关节目标接近 0，大 yaw 承担
+                // 转动），不经过 BigSmallYawSplitter，避免拆分器上一轮计划位置与限幅首点
+                // 的反馈在底盘旋转时压低世界系扫描速度。roll 已锁定时两构型链条相同，
+                // 直接经 RollGimbalKinematics 换算：大 yaw 目标为世界系方位角，小 yaw /
+                // pitch 为关节目标（等长）。
                 std::vector<double> yaw_scan, pitch_scan;
                 sentry_.buildYawSequence(n, dt_control_, st.yaw_small_azimuth,
                                          result.frame_timestamp, yaw_scan);
                 sentry_.buildPitchSequence(n, dt_control_, result.frame_timestamp, pitch_scan);
-                const bsy::BigSmallYawSplitter::Output sp =
-                    splitter_.split(yaw_scan, dt_control_, st.yaw_small_azimuth,
-                                    result.frame_timestamp);
-                convertToJoints(st, sp.big_azimuth, sp.small_azimuth, pitch_scan,
-                                big_seq, small_seq, pitch_seq);
-                last_.theta_small_seq = sp.theta_small;
-                last_.jump_count = sp.jump_count;
-                last_.unlimited_episodes = sp.unlimited_episodes;
-                last_.over_limit = sp.over_limit;
-                last_.theta_small_max_abs = sp.theta_small_max_abs;
-                last_.soft_min = sp.soft_min;
-                last_.soft_max = sp.soft_max;
+                convertToJoints(st, yaw_scan, yaw_scan, pitch_scan, big_seq, small_seq, pitch_seq);
+                // 拆分器不参与扫描；清空跨帧计划，使扫描结束后的自瞄从当前瞄准序列重新起步
+                splitter_.reset();
+                last_.theta_small_seq.assign((size_t)n, 0.0);
+                last_.theta_small_max_abs = 0.0;
+                last_.soft_min = splitter_.softMin();
+                last_.soft_max = splitter_.softMax();
             } else {
                 // 保持段：用上一个有效输出序列的首元素目标填充整条序列；
                 // 从未有过有效输出时用本帧实测姿态换算的控制器世界系大 yaw 方位角
