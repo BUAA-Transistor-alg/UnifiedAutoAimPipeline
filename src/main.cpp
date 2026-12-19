@@ -588,10 +588,14 @@ static void drawOverlay(cv::Mat& img,
             oss << "chassis R_G: " << rs.info_chassis_yaw << " " << rs.info_chassis_pitch << " "
                 << rs.info_chassis_roll << "  base_yaw: " << rs.controller_base_yaw;
             put(oss.str());
-            oss.str(""); oss << "joints: big " << rs.yaw_big_joint
+            oss.str(""); oss << "joints(absorbed): big " << rs.yaw_big_joint
                              << "  small " << rs.yaw_small_joint
                              << "  pitch " << rs.pitch_joint
                              << "  roll " << rs.roll_joint;
+            put(oss.str());
+            oss.str(""); oss << "absorb_delta: big " << rs.absorb_delta_big
+                             << "  small " << rs.absorb_delta_small
+                             << "  pitch " << rs.absorb_delta_pitch;
             put(oss.str());
             oss.str(""); oss << "psi: big " << rs.yaw_big_azimuth
                              << "  small " << rs.yaw_small_azimuth;
@@ -644,9 +648,9 @@ static void drawOverlay(cv::Mat& img,
                              << rgr_sent->small_len << "/" << rgr_sent->pitch_len;
             put(oss.str());
             oss.str(""); oss << std::fixed << std::setprecision(4)
-                             << "big_world*: " << rgr_sent->big_yaw_front
-                             << "  small_joint*: " << rgr_sent->small_yaw_front
-                             << "  pitch_joint*: " << rgr_sent->pitch_front;
+                             << "big_world(raw)*: " << rgr_sent->big_yaw_front
+                             << "  small_joint(raw)*: " << rgr_sent->small_yaw_front
+                             << "  pitch_joint(raw)*: " << rgr_sent->pitch_front;
             put(oss.str());
         } else {
             put("(no gimbal output this frame)");

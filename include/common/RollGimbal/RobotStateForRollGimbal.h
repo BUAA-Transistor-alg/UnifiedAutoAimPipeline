@@ -21,20 +21,22 @@
 //      世界 yaw），绕坡面法向的 yaw 写在大 yaw 节点：
 //      yaw_big 节点 = ψ_big = base_yaw + θ_big（即子模组的 world_big_yaw），yaw_small 节点 =
 //      θ_small（相对 roll 的小 yaw 关节角）。controller_base_yaw = base_yaw（多圈连续）。
-//   2) 报告关节角取 mpc.solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch），
-//      角速度取 mpc.solution->velocity（与 MPC 同源）；无解算时使用 field_calibration
-//      标定后的原始关节反馈。
-//   3) 返回的底盘姿态与关节由子模组在锁定 roll 角 r = kCalibratedRoll 的链条上解算：
-//      R_head = R_G · Rz(base_yaw + θ_big) · Ry(r) · Rz(θ_small) · Rx(q_pitch)。
-//      本工程 TF 使用同一 r（roll_locked_angle，构造时校验等于 kCalibratedRoll）与同一组
-//      返回状态，head 姿态与子模组模型严格一致；raw.mcu.angle[1] 的原始 roll 保留在 raw 中。
-//   4) 世界方位角直接采用子模组定义（绕坡面法向）：ψ_big = base_yaw + θ_big，
-//      ψ_small = ψ_big + θ_small。拆分器、哨兵扫描、可视化、火控、弹道解算与输出目标全部
-//      使用这一套 yaw；大 yaw 世界目标直接下发 ψ_big，小 yaw / pitch 关节目标由
-//      RollGimbalKinematics 用 (ψ_small, ψ_big, r) 计算，不存在第二套底盘 yaw。
-//   5) 预测序列由返回的 predicted_angle / target_window 关节角加底盘 yaw 外推
-//      base_yaw + base_yaw_rate·t + 0.5·base_yaw_acceleration·t² 得到世界 yaw 序列
-//      （行 i 对应 t = (i+1)·10 ms）。
+//   2) 报告关节角取返回的 PoseTracker 吸收关节角 State::chassis.absorbed_angle（顺序大 yaw、
+//      roll、小 yaw、pitch；大 yaw 按与 solution->angle 的连续圈数展开）；无吸收数据时退回
+//      mpc.solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch）；无解算时使用
+//      field_calibration 标定后的原始关节反馈。角速度取 mpc.solution->velocity。
+//   3) PoseTracker 的吸收关节角与返回底盘姿态（R_G、base_yaw）在锁定 roll r 下严格复现
+//      标定 IMU 姿态：R_head = R_G · Rz(base_yaw + θ_big_吸收) · Ry(r) · Rz(θ_small_吸收) ·
+//      Rx(q_pitch_吸收) = R_IMU。本工程 TF 使用同一组吸收角度与 r，head 姿态与 IMU 实测姿态
+//      一致；子模组 MPC 的大 yaw / 小 yaw 状态仍为原始电机角，输出目标换算到其 raw 关节系
+//      时减去吸收偏差 absorb_delta_*。
+//   4) 世界方位角直接采用子模组定义（绕坡面法向）：ψ_big = base_yaw + θ_big_吸收，
+//      ψ_small = ψ_big + θ_small_吸收。拆分器、哨兵扫描、可视化、火控、弹道解算与输出目标
+//      全部使用这一套 yaw；输出大 yaw 世界目标 = ψ_big − absorb_delta_big，小 yaw / pitch
+//      关节目标 = 运动学换算结果 − absorb_delta_small / absorb_delta_pitch。
+//   5) 预测序列由返回的 predicted_angle / target_window 关节角（raw 大/小 yaw、吸收 pitch）
+//      加吸收偏差与底盘 yaw 外推 base_yaw + base_yaw_rate·t + 0.5·base_yaw_acceleration·t²
+//      得到物理世界 yaw 序列（行 i 对应 t = (i+1)·10 ms）。
 //   6) 标定后的头部 IMU 欧拉角仅用于显示与记录，不参与底盘位姿解算。
 //   ExtraInputInfo 复用 big_small 包（single 包保持 NaN）；未使用的语义不混用。
 #ifndef RGR_ROBOT_STATE_FOR_ROLL_GIMBAL_H
@@ -65,14 +67,17 @@ struct RobotState {
     // 底盘世界坐标（米）：子模组无平动观测量，恒为 0（世界原点取在底盘上）
     double chassis_x = 0.0, chassis_y = 0.0, chassis_z = 0.0;
 
-    // 报告关节角（rad）：优先取 solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch）；
-    // roll 为子模组运动学锁定 roll 角（roll_locked_angle，与返回底盘/关节同一模型解算），
-    // 原始 MCU roll 保留在 raw.mcu.angle[1]。
+    // 报告关节角（rad）：PoseTracker 吸收关节角（大 yaw 连续多圈 / 小 yaw / pitch / roll），
+    // 使返回底盘姿态 + 本组关节角 + 锁定 roll 严格复现标定 IMU 姿态；无吸收数据时退回
+    // solution->angle（大 yaw / 小 yaw / pitch）与配置/返回的锁定 roll。
     double yaw_big_joint = 0.0;
     double yaw_small_joint = 0.0;
     double pitch_joint = 0.0;
     double roll_joint = 0.0;
-    // 关节角速度（rad/s；优先取 solution->velocity，否则取标定后的原始反馈）
+    // 吸收关节角 − 子模组控制器实际使用的 raw 关节角（rad）：大 yaw（按连续圈数取差）、
+    // 小 yaw、pitch。输出目标换算到控制器 raw 关节系时使用；无吸收数据时为 0。
+    double absorb_delta_big = 0.0, absorb_delta_small = 0.0, absorb_delta_pitch = 0.0;
+    // 关节角速度（rad/s；取 solution->velocity，与 MPC 同源）
     double yaw_big_velocity = 0.0, yaw_small_velocity = 0.0, pitch_velocity = 0.0;
 
     // 子模组定义的世界方位角（绕坡面法向，多圈连续）：
@@ -88,10 +93,10 @@ struct RobotState {
     uint8_t tracking_switch = 0;   // 电控自瞄开关（只读；本控制器无主机下发的自瞄总开关）
     uint8_t color = 0;             // 颜色标记
 
-    // MPC 预测/目标序列（行 i 对应未来 (i+1)*10 ms；世界方位角）
-    std::vector<double> pred_big_azimuth_seq;   // base_yaw 外推 + 预测大 yaw 关节角
-    std::vector<double> pred_small_azimuth_seq; // base_yaw 外推 + 预测大/小 yaw 关节角
-    std::vector<double> ref_small_azimuth_seq;  // base_yaw 外推 + 目标大/小 yaw 关节角
+    // MPC 预测/目标序列（行 i 对应未来 (i+1)*10 ms；物理世界方位角，含吸收偏差）
+    std::vector<double> pred_big_azimuth_seq;   // base_yaw 外推 + 预测大 yaw + absorb_delta_big
+    std::vector<double> pred_small_azimuth_seq; // base_yaw 外推 + 预测大/小 yaw + 吸收偏差
+    std::vector<double> ref_small_azimuth_seq;  // base_yaw 外推 + 目标大/小 yaw + 吸收偏差
 
     // 子模组原始分组（供可视化/诊断；不参与解算与下发）
     tcrg::control::RobotController::State raw;

@@ -104,14 +104,29 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
         s.imu_euler_roll = imu.euler_roll;
     }
 
-    // ── 2. 报告关节角：取返回的 mpc.solution->angle / velocity（MPC 实际使用的三轴关节
-    //       状态；大 yaw 连续多圈 / 小 yaw / 标定 pitch）。无解算时退回标定后的原始关节。 ──
+    // ── 2. 报告关节角：优先取 PoseTracker 吸收关节角（返回底盘姿态 + 吸收关节 + 锁定 roll
+    //       严格复现标定 IMU 姿态），并记录其相对控制器 raw 关节角的偏差供输出目标换算；
+    //       无吸收数据时退回 solution->angle。无解算时退回标定后的原始关节。 ──
     const bool have_solution = st.mpc.solution.has_value();
     if (have_solution) {
         const auto& sol = *st.mpc.solution;
-        s.yaw_big_joint = sol.angle[0];
-        s.yaw_small_joint = sol.angle[1];
-        s.pitch_joint = sol.angle[2];
+        const auto& a = st.chassis.absorbed_angle;
+        const bool use_absorbed = st.chassis.valid && std::isfinite(a[0]) &&
+                                  std::isfinite(a[1]) && std::isfinite(a[2]) &&
+                                  std::isfinite(a[3]);
+        if (use_absorbed) {
+            s.absorb_delta_big = std::remainder(a[0] - sol.angle[0], 2.0 * M_PI);
+            s.absorb_delta_small = a[2] - sol.angle[1];
+            s.absorb_delta_pitch = a[3] - sol.angle[2];
+            s.yaw_big_joint = sol.angle[0] + s.absorb_delta_big;   // 连续多圈
+            s.yaw_small_joint = a[2];
+            s.pitch_joint = a[3];
+            s.roll_joint = a[1];
+        } else {
+            s.yaw_big_joint = sol.angle[0];
+            s.yaw_small_joint = sol.angle[1];
+            s.pitch_joint = sol.angle[2];
+        }
         s.yaw_big_velocity = sol.velocity[0];
         s.yaw_small_velocity = sol.velocity[1];
         s.pitch_velocity = sol.velocity[2];
@@ -126,7 +141,7 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
 
     // ── 3. 底盘姿态：直接取返回的 State::chassis（PoseTracker 滤波并修正后的结果）──
     //   子模组把底盘旋转写成 R0 = R_G(λ, γ)·Rz(ψ)；TF 的 chassis 节点取 R_G（坡面倾斜，
-    //   ZXY 欧拉角分解），ψ 体现在大 yaw 世界角 ψ_big = base_yaw + θ_big 中。
+    //   ZXY 欧拉角分解），ψ 体现在大 yaw 世界角 ψ_big = base_yaw + θ_big（吸收角）中。
     s.controller_base_yaw = st.chassis.base_yaw;
     {
         const double slope = st.chassis.slope_angle;
@@ -156,11 +171,15 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
         for (int i = 0; i < kN; ++i) {
             const double t = (double)(i + 1) * kPredDt;
             const double base = base_yaw + base_rate * t + 0.5 * base_acc * t * t;
-            s.pred_big_azimuth_seq[(size_t)i] = base + sol.predicted_angle[(size_t)i][0];
+            // 预测/目标关节角为控制器 raw 大/小 yaw 与吸收 pitch；加吸收偏差得到物理世界 yaw
+            const double ab = s.absorb_delta_big;
+            const double as = s.absorb_delta_small;
+            s.pred_big_azimuth_seq[(size_t)i] =
+                base + sol.predicted_angle[(size_t)i][0] + ab;
             s.pred_small_azimuth_seq[(size_t)i] =
-                base + sol.predicted_angle[(size_t)i][0] + sol.predicted_angle[(size_t)i][1];
+                base + sol.predicted_angle[(size_t)i][0] + sol.predicted_angle[(size_t)i][1] + ab + as;
             s.ref_small_azimuth_seq[(size_t)i] =
-                base + sol.target_window[(size_t)i][0] + sol.target_window[(size_t)i][1];
+                base + sol.target_window[(size_t)i][0] + sol.target_window[(size_t)i][1] + ab + as;
         }
     }
     return s;
@@ -262,9 +281,9 @@ void RobotControllerAdapter::stop() {
                 tp = takeover_pitch_;
             }
         }
-        // 回程目标：大 yaw 取与当前姿态最近的等效关节角，小 yaw / pitch 夹取到目标限位内。
-        // 子模组大 yaw 目标为世界系方位角（psi_b = base_yaw + 关节角），这里用当前控制器
-        // 底盘反解 yaw 把目标关节角换算为世界系方位角后下发；小 yaw / pitch 仍为关节角。
+        // 回程目标：大 yaw 取与当前吸收姿态最近的等效关节角，小 yaw / pitch 夹取到目标限位内。
+        // 子模组控制器的大/小 yaw 为 raw 关节系、pitch 为吸收 pitch；回程物理关节角减去
+        // absorb_delta_* 后换算为控制器目标：大 yaw 世界目标 = base_yaw + 物理关节角 − Δ_big。
         const double cb = current.yaw_big_joint;
         const double target_big = cb + std::remainder(tb - cb, 2.0 * M_PI);
         ts = std::clamp(ts, lim.smallYawMin, lim.smallYawMax);
@@ -277,9 +296,11 @@ void RobotControllerAdapter::stop() {
             const double u = (double)(i + 1) / (double)kPoints;
             const double w = u * u * (3.0 - 2.0 * u);   // smoothstep：起止速度为零
             const double joint_world = cb + (target_big - cb) * w;
-            big[(size_t)i] = current.controller_base_yaw + joint_world;
-            small[(size_t)i] = std::clamp(cs + (ts - cs) * w, lim.smallYawMin, lim.smallYawMax);
-            pitch[(size_t)i] = std::clamp(cp + (tp - cp) * w, lim.pitchMin, lim.pitchMax);
+            big[(size_t)i] = current.controller_base_yaw + joint_world - current.absorb_delta_big;
+            small[(size_t)i] = std::clamp(cs + (ts - cs) * w - current.absorb_delta_small,
+                                          lim.smallYawMin, lim.smallYawMax);
+            pitch[(size_t)i] = std::clamp(cp + (tp - cp) * w - current.absorb_delta_pitch,
+                                          lim.pitchMin, lim.pitchMax);
         }
         rc_->set_capture_control(false, false);
         rc_->set_targets(big, small, pitch);

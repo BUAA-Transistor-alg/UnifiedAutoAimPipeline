@@ -143,6 +143,10 @@ tcrg::control::RobotController::State makeReportedState(const Setup& s, double r
         sol.world_big_yaw = s.chassis.base_yaw + raw_big;
         sol.chassis = s.chassis;
         st.chassis = s.chassis;
+        // PoseTracker 吸收关节角（顺序大 yaw、roll、小 yaw、pitch）；与控制器 raw 关节角
+        // 故意取不同值，验证本项目使用吸收角并通过 absorb_delta_* 换算回控制器 raw 目标。
+        st.chassis.absorbed_angle = {raw_big + 0.03, tcrg::device::kCalibratedRoll,
+                                     yaw_small - 0.02, pitch_joint};
         for (int i = 0; i < 20; ++i) {
             sol.target_window[(size_t)i] = {10.0 + i, 0.01 * i, -0.1 + 0.001 * i};
             sol.predicted_angle[(size_t)i] = {20.0 + i, 0.02 * i, -0.2 + 0.002 * i};
@@ -194,9 +198,15 @@ int main() {
               near(rs.info_chassis_roll, exp_roll, 1e-9),
           "chassis 节点取返回 R_G(λ, γ) 的 ZXY 分解（坡面倾斜）", 1e-9,
           rs.info_chassis_pitch, exp_pitch);
-    check(near(rs.yaw_big_joint, big, 1e-12) && near(rs.yaw_small_joint, small, 1e-12) &&
+    check(near(rs.yaw_big_joint, big + 0.03, 1e-12) &&
+              near(rs.yaw_small_joint, small - 0.02, 1e-12) &&
               near(rs.pitch_joint, 0.123, 1e-12),
-          "报告关节取 solution->angle");
+          "报告关节取 PoseTracker 吸收关节角（大/小 yaw、pitch）");
+    check(near(rs.absorb_delta_big, 0.03, 1e-12) &&
+              near(rs.absorb_delta_small, -0.02, 1e-12) &&
+              near(rs.absorb_delta_pitch, 0.0, 1e-12),
+          "absorb_delta_* = 吸收关节角 − 控制器 raw 关节角", 1e-12,
+          rs.absorb_delta_big, 0.03);
     check(near(rs.roll_joint, tcrg::device::kCalibratedRoll, 1e-12) &&
               near(rs.raw.mcu.angle[1], 0.024, 1e-12),
           "roll_joint = 控制器运动学锁定 roll（原始 MCU roll 保留在 raw 中）", 1e-12,
@@ -213,34 +223,35 @@ int main() {
     check(near(rs.controller_base_yaw, s.chassis.base_yaw, 1e-12),
           "controller_base_yaw 取返回 State::chassis.base_yaw（大 yaw 世界系换算基准）", 1e-12,
           rs.controller_base_yaw, s.chassis.base_yaw);
-    check(near(rs.yaw_big_azimuth, s.chassis.base_yaw + big, 1e-12) &&
-              near(rs.yaw_small_azimuth, s.chassis.base_yaw + big + small, 1e-12),
-          "世界大/小 yaw = base_yaw + θ_big (+θ_small)（子模组定义）");
+    check(near(rs.yaw_big_azimuth, s.chassis.base_yaw + big + 0.03, 1e-12) &&
+              near(rs.yaw_small_azimuth, s.chassis.base_yaw + big + small + 0.01, 1e-12),
+          "世界大/小 yaw = base_yaw + 吸收 θ_big (+吸收 θ_small)");
     const double base0 = s.chassis.base_yaw + s.chassis.base_yaw_rate * 0.01 +
                          0.5 * s.chassis.base_yaw_acceleration * 0.01 * 0.01;
     const double base19 = s.chassis.base_yaw + s.chassis.base_yaw_rate * 0.20 +
                           0.5 * s.chassis.base_yaw_acceleration * 0.20 * 0.20;
+    const double ab = rs.absorb_delta_big, as = rs.absorb_delta_small;
     check(rs.pred_big_azimuth_seq.size() == 20 &&
-              near(rs.pred_big_azimuth_seq[0], base0 + 20.0, 1e-12) &&
-              near(rs.pred_big_azimuth_seq[19], base19 + 39.0, 1e-12),
-          "pred_big_azimuth_seq = base_yaw 外推 + predicted_angle 大 yaw 关节角");
-    check(near(rs.pred_small_azimuth_seq[0], base0 + 20.0 + 0.0, 1e-12) &&
-              near(rs.pred_small_azimuth_seq[19], base19 + 39.0 + 0.38, 1e-12),
-          "pred_small_azimuth_seq = base_yaw 外推 + pred big + pred small");
-    check(near(rs.ref_small_azimuth_seq[0], base0 + 10.0 + 0.0, 1e-12) &&
-              near(rs.ref_small_azimuth_seq[19], base19 + 29.0 + 0.19, 1e-12),
-          "ref_small_azimuth_seq = base_yaw 外推 + target big + target small");
+              near(rs.pred_big_azimuth_seq[0], base0 + 20.0 + ab, 1e-12) &&
+              near(rs.pred_big_azimuth_seq[19], base19 + 39.0 + ab, 1e-12),
+          "pred_big_azimuth_seq = base_yaw 外推 + predicted 大 yaw + 吸收偏差");
+    check(near(rs.pred_small_azimuth_seq[0], base0 + 20.0 + 0.0 + ab + as, 1e-12) &&
+              near(rs.pred_small_azimuth_seq[19], base19 + 39.0 + 0.38 + ab + as, 1e-12),
+          "pred_small_azimuth_seq = base_yaw 外推 + pred big/small + 吸收偏差");
+    check(near(rs.ref_small_azimuth_seq[0], base0 + 10.0 + 0.0 + ab + as, 1e-12) &&
+              near(rs.ref_small_azimuth_seq[19], base19 + 29.0 + 0.19 + ab + as, 1e-12),
+          "ref_small_azimuth_seq = base_yaw 外推 + target big/small + 吸收偏差");
     check(rs.tracking_switch == 1 && rs.color == 1, "MCU 状态位透传");
 
     // ExtraInputInfo：只填 big_small 包
     const ExtraInputInfo info = rgr::toExtraInputInfo(rs);
     check(!info.single.valid() && info.currentPackValid(YawMode::ROLL_GIMBAL),
           "ExtraInputInfo 只填 big_small 包（single 保持 NaN）");
-    check(near(info.big_small.yaw_big_pos, rgr::wrapToPi(s.chassis.base_yaw + big), 1e-12) &&
-              near(info.big_small.yaw_small_pos, small, 1e-12) &&
+    check(near(info.big_small.yaw_big_pos, rgr::wrapToPi(s.chassis.base_yaw + big + 0.03), 1e-12) &&
+              near(info.big_small.yaw_small_pos, small - 0.02, 1e-12) &&
               near(info.big_small.pitch_angle, 0.123, 1e-12) &&
               near(info.big_small.roll_angle, tcrg::device::kCalibratedRoll, 1e-12),
-          "big_small 包装填世界大 yaw、小 yaw 关节与运动学锁定 roll", 1e-12,
+          "big_small 包装填吸收世界大 yaw、小 yaw 关节与锁定 roll", 1e-12,
           info.big_small.roll_angle, tcrg::device::kCalibratedRoll);
     check(near(info.chassis_yaw, exp_yaw, 1e-9) && near(info.chassis_pitch, exp_pitch, 1e-9) &&
               near(info.chassis_roll, exp_roll, 1e-9),
@@ -270,9 +281,12 @@ int main() {
                               std::sin(cal_pitch.roll_projection)) / cos_pitch;
         const double raw_roll_euler =
             std::asin(std::max(-1.0, std::min(1.0, std::sin(imu_roll) - delta)));
+        // 控制器 raw 大 yaw 与吸收大 yaw 不同；IMU 姿态按吸收关节角构造
+        const double raw_big = c_big - 0.025;
+        chassis.absorbed_angle = {c_big, lock, c_small, cal_pitch.angle};
         tcrg::control::RobotController::State st;
         st.mcu.valid = true;
-        st.mcu.angle = {c_big, 0.024, c_small, raw_pitch};
+        st.mcu.angle = {raw_big, 0.024, c_small, raw_pitch};
         st.imu.valid = true;
         st.imu.euler_yaw = imu_yaw;
         st.imu.euler_pitch = imu_pitch;
@@ -280,7 +294,7 @@ int main() {
         st.mpc.state = tcrg::control::MpcState::Active;
         st.chassis = chassis;
         tcrg::control::MpcSolution sol;
-        sol.angle = {c_big, c_small, cal_pitch.angle};
+        sol.angle = {raw_big, c_small, cal_pitch.angle};
         sol.base_yaw = chassis.base_yaw;
         sol.slope_angle = chassis.slope_angle;
         sol.slope_direction = chassis.slope_direction;
@@ -290,6 +304,10 @@ int main() {
         check(near(rc.imu_euler_yaw, imu_yaw, 1e-9) && near(rc.imu_euler_pitch, imu_pitch, 1e-9) &&
                   near(rc.imu_euler_roll, imu_roll, 1e-9),
               "返回数据一致性前置：标定 IMU 与构造一致", 1e-9, rc.imu_euler_roll, imu_roll);
+        check(near(rc.yaw_big_joint, c_big, 1e-12) && near(rc.absorb_delta_big, 0.025, 1e-12) &&
+                  near(rc.raw.mpc.solution->angle[0], raw_big, 1e-12),
+              "本项目关节取吸收大 yaw，absorb_delta 为吸收与 raw 之差", 1e-12,
+              rc.yaw_big_joint, c_big);
         const Mat3 R_tf = mul(zxy(rc.info_chassis_yaw, rc.info_chassis_pitch, rc.info_chassis_roll),
                               mul(rotZ(rc.yaw_big_azimuth),
                                   mul(rotY(rc.roll_joint),
@@ -339,6 +357,7 @@ int main() {
         s3.chassis.base_yaw = 0.31;
         s3.chassis.slope_angle = -0.08;
         s3.chassis.slope_direction = -0.22;
+        s3.chassis.absorbed_angle = {0.25, 0.005, -0.15, 0.06};
         tcrg::control::RobotController::State st_force;
         st_force.mcu.valid = false;
         st_force.imu.valid = false;
@@ -365,9 +384,9 @@ int main() {
               "强制控制无反馈：valid/ready/simulated 为 false");
         check(near(rs3.yaw_big_joint, 0.25, 1e-12) && near(rs3.yaw_small_joint, -0.15, 1e-12) &&
                   near(rs3.pitch_joint, 0.06, 1e-12),
-              "强制控制无反馈：报告关节取 Active 解算的 solution->angle");
+              "强制控制无反馈：报告关节取 Active 解算的吸收关节角");
         check(near(rs3.roll_joint, 0.005, 1e-12),
-              "强制控制无反馈：roll = roll_fallback（运动学锁定角）", 1e-12, rs3.roll_joint, 0.005);
+              "强制控制无反馈：roll = 吸收 roll（运动学锁定角）", 1e-12, rs3.roll_joint, 0.005);
         check(near(rs3.info_chassis_yaw, e3_yaw, 1e-9) &&
                   near(rs3.info_chassis_pitch, e3_pitch, 1e-9) &&
                   near(rs3.info_chassis_roll, e3_roll, 1e-9) &&

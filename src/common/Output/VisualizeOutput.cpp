@@ -274,11 +274,13 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
         vis.big_small.yaw_big_azimuth   = rs.yaw_big_azimuth;
         vis.big_small.yaw_small_azimuth = rs.yaw_small_azimuth;
         vis.big_small.small_ref_over_limit = ctx.split_diag.over_limit;
-        // 参考首元素：大 yaw 直接记录下发的世界系方位角 ψ_big；小 yaw 目标为关节角，
-        // ψ_small* = ψ_big* + θ_small*。未下发时回退当前方位角。
+        // 参考首元素：下发目标是控制器 raw 关节系（已减吸收偏差）；还原为物理/吸收世界系：
+        // ψ_big* = sent.big + absorb_delta_big，θ_small* = sent.small + absorb_delta_small，
+        // ψ_small* = ψ_big* + θ_small*。未下发时回退当前（吸收）方位角。
         if (sent.valid) {
-            vis.big_small.big_ref_front = sent.big_yaw_front;
-            vis.big_small.small_ref_front = vis.big_small.big_ref_front + sent.small_yaw_front;
+            vis.big_small.big_ref_front = sent.big_yaw_front + rs.absorb_delta_big;
+            vis.big_small.small_ref_front = vis.big_small.big_ref_front +
+                                            sent.small_yaw_front + rs.absorb_delta_small;
         } else {
             vis.big_small.big_ref_front = rs.yaw_big_azimuth;
             vis.big_small.small_ref_front = rs.yaw_small_azimuth;

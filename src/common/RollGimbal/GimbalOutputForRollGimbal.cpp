@@ -81,15 +81,18 @@ void GimbalOutputForRollGimbal::convertToJoints(const RobotState& st,
     small_out.resize(n);
     pitch_out.resize(n);
     for (size_t i = 0; i < n; ++i) {
-        // 大 yaw / 小 yaw 方位角均为子模组定义的世界方位角（绕坡面法向）：
-        // ψ_big = base_yaw + θ_big（TF yaw_big 节点角），ψ_small = ψ_big + θ_small。
-        // 大 yaw 目标就是 ψ_big，直接下发；小 yaw / pitch 关节角由 RollGimbalKinematics
-        // 用 (ψ_small, ψ_big, roll) 换算，roll 为控制器运动学锁定 roll 角。
+        // 大 yaw / 小 yaw 方位角为吸收关节角对应的物理世界方位角（绕坡面法向）：
+        // ψ_big = base_yaw + θ_big_吸收（TF yaw_big 节点角），ψ_small = ψ_big + θ_small_吸收。
+        // 子模组控制器的大/小 yaw 状态为 raw 电机角、pitch 状态为吸收 pitch，因此目标换算到
+        // 控制器 raw 关节系时减去吸收偏差：大 yaw 世界目标 ψ_big − absorb_delta_big，
+        // 小 yaw / pitch 关节目标 = RollGimbalKinematics 结果 − absorb_delta_small/pitch。
         const JointAim j = virtualAimToJoints(small_azimuth[i], virtual_pitch[i],
                                                big_azimuth[i], st.roll_joint);
-        big_out[i] = big_azimuth[i];
-        small_out[i] = std::clamp(j.small_yaw, small_limit_min_, small_limit_max_);
-        pitch_out[i] = std::clamp(j.pitch, pitch_limit_min_, pitch_limit_max_);
+        big_out[i] = big_azimuth[i] - st.absorb_delta_big;
+        small_out[i] = std::clamp(j.small_yaw - st.absorb_delta_small,
+                                  small_limit_min_, small_limit_max_);
+        pitch_out[i] = std::clamp(j.pitch - st.absorb_delta_pitch,
+                                  pitch_limit_min_, pitch_limit_max_);
     }
 }
 
@@ -293,12 +296,14 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
                 // 从未有过有效输出时用本帧实测姿态换算的控制器世界系大 yaw 方位角
                 const double hold_big = have_last_valid_
                                             ? last_valid_big_
-                                            : st.yaw_big_azimuth;
+                                            : st.yaw_big_azimuth - st.absorb_delta_big;
                 const double hold_small = std::clamp(
-                    have_last_valid_ ? last_valid_small_ : st.yaw_small_joint,
+                    have_last_valid_ ? last_valid_small_
+                                     : st.yaw_small_joint - st.absorb_delta_small,
                     small_limit_min_, small_limit_max_);
                 const double hold_pitch = std::clamp(
-                    have_last_valid_ ? last_valid_pitch_ : st.pitch_joint,
+                    have_last_valid_ ? last_valid_pitch_
+                                     : st.pitch_joint - st.absorb_delta_pitch,
                     pitch_limit_min_, pitch_limit_max_);
                 big_seq.assign((size_t)n, hold_big);
                 small_seq.assign((size_t)n, hold_small);
@@ -318,9 +323,11 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
         } else {
             // 哨兵扫描关闭：保持当前姿态（大 yaw 为控制器世界系当前方位角，小 yaw / pitch
             // 夹取到目标限位）
-            const double hold_big = st.yaw_big_azimuth;
-            const double hold_small = std::clamp(st.yaw_small_joint, small_limit_min_, small_limit_max_);
-            const double hold_pitch = std::clamp(st.pitch_joint, pitch_limit_min_, pitch_limit_max_);
+            const double hold_big = st.yaw_big_azimuth - st.absorb_delta_big;
+            const double hold_small = std::clamp(st.yaw_small_joint - st.absorb_delta_small,
+                                                  small_limit_min_, small_limit_max_);
+            const double hold_pitch = std::clamp(st.pitch_joint - st.absorb_delta_pitch,
+                                                  pitch_limit_min_, pitch_limit_max_);
             const std::vector<double> big_seq{hold_big};
             const std::vector<double> small_seq{hold_small};
             const std::vector<double> pitch_seq{hold_pitch};

@@ -100,7 +100,7 @@ struct OutputContext {
         bool        valid = false;
         const char* kind = "";                 // 下发路径：predict / scan / hold / hold(sentry)
         bool        auto_aim_enable = false;   // 下发的 auto_aim_enable（CaptureControl.lens_heater_enable）
-        double      big_yaw_front = 0.0;       // 大 yaw 世界系方位角目标 ψ_big（rad，子模组坐标）
+        double      big_yaw_front = 0.0;       // 实际下发大 yaw 世界目标 ψ_big−Δ（rad，控制器 raw 关节系）
         double      small_yaw_front = 0.0;     // 小 yaw 关节目标（rad）
         double      pitch_front = 0.0;         // pitch 关节目标（rad）
         bool        fire_front = false;        // 本帧快门状态（fire_out 首元素）

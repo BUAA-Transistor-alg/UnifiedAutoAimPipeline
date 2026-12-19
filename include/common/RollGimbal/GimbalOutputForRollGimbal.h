@@ -15,8 +15,10 @@
 //     ψ_big*(t) 与 ψ_small*(t)；
 //   - 逐点按 RollGimbalKinematics 精确换算：
 //       j = virtualAimToJoints(ψ_small*, p_v, ψ_big*, roll_joint)
-//     下发 big = ψ_big*（世界系方位角，直接下发）、small = clamp(j.small_yaw)、
-//     pitch = clamp(j.pitch)；
+//     本项目使用吸收关节角（物理世界系）；子模组控制器大/小 yaw 为 raw 电机角、pitch 为
+//     吸收 pitch，故下发 big = ψ_big* − absorb_delta_big（世界系方位角）、
+//     small = clamp(j.small_yaw − absorb_delta_small)、
+//     pitch = clamp(j.pitch − absorb_delta_pitch)；
 //   - 大 yaw / 小 yaw 序列长度 = 预测返回点数；pitch 序列先逐点生成，再按 pitch_seq_lead
 //     截取（truncateKeepLast）；fire 序列按 fire_seq_lead 截取。
 //
@@ -62,9 +64,9 @@ public:
     struct LastOutput {
         cv::Vec3f predicted_point = cv::Vec3f(0, 0, 0);
         double predict_time = 0.0;
-        std::vector<double> big_yaw_seq;     // 下发的大 yaw 世界系方位角 psi_b（controller 世界系）
-        std::vector<double> small_yaw_seq;   // 下发的小 yaw 关节目标 θ_small（已限幅）
-        std::vector<double> pitch_seq;       // 下发的 pitch 关节目标（已限幅、已按 lead 截取）
+        std::vector<double> big_yaw_seq;     // 实际下发的大 yaw 世界目标 ψ_big−Δ_big（控制器 raw 关节系）
+        std::vector<double> small_yaw_seq;   // 实际下发的小 yaw 关节目标（物理值−Δ_small，已限幅）
+        std::vector<double> pitch_seq;       // 实际下发的 pitch 关节目标（物理值−Δ_pitch，已限幅、按 lead 截取）
         std::vector<bool>   fire_seq;        // 下发的快门序列（已按 lead 截取）
         // 拆分器给出的世界虚拟小 yaw 偏差 θ_small = ψ_small* − ψ_big*（与预测返回点同序，
         // 软限位判据；保持段为空）
@@ -84,10 +86,10 @@ private:
     // 单对 (ref, pred) 的 fire 判定：角度差解缠绕后小于动态阈值
     static bool computeFire(double ref, double pred, double threshold);
 
-    // 把世界虚拟方位角序列（ψ_big*、ψ_small*）与虚拟 pitch 序列换算成下发目标：
-    // big = ψ_big*（世界系方位角，直接下发）、small = clamp(j.small_yaw)、
-    // pitch = clamp(j.pitch)，其中 j = virtualAimToJoints(ψ_small*, p_v, ψ_big*, roll)。
-    // 三路输出与输入序列等长。
+    // 把吸收关节角对应的世界虚拟方位角序列（ψ_big*、ψ_small*）与虚拟 pitch 序列换算成下发目标：
+    // big = ψ_big* − absorb_delta_big（控制器世界系方位角）、
+    // small = clamp(j.small_yaw − absorb_delta_small)、pitch = clamp(j.pitch − absorb_delta_pitch)，
+    // 其中 j = virtualAimToJoints(ψ_small*, p_v, ψ_big*, roll)。三路输出与输入序列等长。
     void convertToJoints(const RobotState& st,
                          const std::vector<double>& big_azimuth,
                          const std::vector<double>& small_azimuth,

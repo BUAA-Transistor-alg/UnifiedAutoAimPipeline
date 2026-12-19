@@ -68,8 +68,8 @@ struct ExtraInputInfo {
     //    ROLL_GIMBAL: chassis -> yaw_big -> roll -> yaw_small -> pitch -> head）──
     // BIG_SMALL：yaw_big_pos 为大 yaw 关节角（相对底盘，wrap 后）；chassis 为严格反解的
     // ZXY 底盘姿态。ROLL_GIMBAL：chassis 为子模组 R_G(λ,γ) 的 ZXY 欧拉角，
-    // yaw_big_pos 为子模组世界大 yaw ψ_big = base_yaw + θ_big（TF yaw_big 节点角），
-    // yaw_small_pos 为小 yaw 关节角；world yaw 绕坡面法向。imu_euler 为 IMU 欧拉角
+    // yaw_big_pos 为吸收关节角对应的世界大 yaw ψ_big = base_yaw + θ_big_吸收（TF yaw_big
+    // 节点角），yaw_small_pos 为吸收小 yaw 关节角；world yaw 绕坡面法向。imu_euler 为 IMU 欧拉角
     // （BIG_SMALL 为原始包；ROLL_GIMBAL 为子模组标定后的头部欧拉角），不参与变换树/
     // 弹道/云台解算，只用于有效性判据、录制与显示。
     // roll_angle 仅 ROLL_GIMBAL 填写：**控制器运动学锁定 roll 角**（与子模组返回的底盘
