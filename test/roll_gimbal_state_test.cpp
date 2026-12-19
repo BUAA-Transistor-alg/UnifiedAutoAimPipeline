@@ -250,6 +250,38 @@ int main() {
           "无解算时 controller_base_yaw 回退 info_chassis_yaw", 1e-12,
           rs2.controller_base_yaw, rs2.info_chassis_yaw);
 
+    // ── 3b. 强制控制：反馈缺失但子模组仍 Active 并发布解算时，报告关节与底盘 yaw
+    //        取解算值，roll 回退配置值 ──
+    {
+        tcrg::control::RobotController::State st_force;
+        st_force.mcu.valid = false;
+        st_force.imu.valid = false;
+        st_force.mpc.state = tcrg::control::MpcState::Active;
+        st_force.mpc.simulated = false;
+        st_force.mpc.frequency_hz = 199.0;
+        tcrg::control::MpcSolution sol;
+        sol.frame_id = 5;
+        sol.sequence_id = 2;
+        sol.angle = {0.25, -0.15, 0.06};
+        sol.velocity = {0.01, 0.02, 0.03};
+        sol.torque = {0.0, 0.0, 0.0};
+        sol.base_yaw = 0.3;
+        sol.world_big_yaw = 0.3 + 0.25;
+        st_force.mpc.solution = sol;
+        const rgr::RobotState rs3 = rgr::toRobotState(st_force, 0.005);
+        check(!rs3.valid && !rs3.ready && !rs3.simulated,
+              "强制控制无反馈：valid/ready/simulated 为 false");
+        check(near(rs3.yaw_big_joint, 0.25, 1e-12) && near(rs3.yaw_small_joint, -0.15, 1e-12) &&
+                  near(rs3.pitch_joint, 0.06, 1e-12),
+              "强制控制无反馈：报告关节取 Active 解算的 solution->angle");
+        check(near(rs3.roll_joint, 0.005, 1e-12),
+              "强制控制无反馈：roll 回退 roll_fallback", 1e-12, rs3.roll_joint, 0.005);
+        check(near(rs3.controller_base_yaw, 0.3, 1e-12) &&
+                  near(rs3.info_chassis_yaw, 0.3, 1e-12),
+              "强制控制无反馈：底盘 yaw 沿用 solution->base_yaw", 1e-12,
+              rs3.info_chassis_yaw, 0.3);
+    }
+
     // ── 4. 虚拟→实际关节换算与往返（与 adapter 使用同一头文件）──
     {
         const double r = tcrg::device::kCalibratedRoll;

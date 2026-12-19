@@ -126,9 +126,12 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
     }
 
     // ── 2. 报告关节角：有解算取 solution->angle（大 yaw 连续多圈 / 小 yaw / 标定 pitch），
-    //       否则取标定后的原始关节；仿真无反馈时取解算值。 ──
+    //       否则取标定后的原始关节。子模组 RobotController 为强制控制：反馈缺失/异常时仍以
+    //       最近有效状态继续解算并保持 Active，因此此时也以解算值为准；仅仿真无反馈时同理。 ──
     const bool have_solution = st.mpc.solution.has_value();
-    const bool use_solution = have_solution && (s.ready || (s.simulated && !s.ready));
+    const bool use_solution =
+        have_solution && (s.ready || s.simulated ||
+                          st.mpc.state == tcrg::control::MpcState::Active);
     if (use_solution) {
         const auto& sol = *st.mpc.solution;
         s.yaw_big_joint = sol.angle[0];
@@ -153,6 +156,10 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
                                           s.yaw_small_joint, s.pitch_joint);
         const Mat3 R0 = mul(R_imu, transpose(B));
         zxyFromRotation(R0, s.info_chassis_yaw, s.info_chassis_pitch, s.info_chassis_roll);
+    } else if (have_solution) {
+        // 反馈缺失（强制控制继续解算）：IMU 不可用，无法反解底盘；沿用子模组底盘反解 yaw，
+        // 使世界方位角与大 yaw 目标换算基准保持一致。
+        s.info_chassis_yaw = st.mpc.solution->base_yaw;
     }
 
     // ── 3b. 子模组底盘反解 yaw（大 yaw 世界系目标的换算基准；无解算时与 chassis_yaw 一致）──
