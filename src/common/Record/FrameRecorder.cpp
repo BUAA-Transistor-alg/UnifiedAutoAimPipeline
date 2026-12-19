@@ -62,21 +62,22 @@ bool FrameRecorder::start() {
     video_path_ = (fs::path(session_dir_) / ("video_" + ts + ".mkv")).string();
     info_path_  = (fs::path(session_dir_) / ("frame_info_" + ts + ".txt")).string();
 
-    // ── 信息文件（含表头，标注 v2 格式列含义）──
+    // ── 信息文件（含表头，标注 v4 格式列含义）──
     info_file_.open(info_path_, std::ios::out | std::ios::trunc);
     if (!info_file_.is_open()) {
         std::cerr << "[FrameRecorder] 无法打开信息文件 " << info_path_ << std::endl;
         session_dir_.clear();
         return false;
     }
-    info_file_ << "# UnifiedAutoAim frame_info v3\n";
+    info_file_ << "# UnifiedAutoAim frame_info v4\n";
     info_file_ << "# columns: frame_index dt_s timestamp_s accepted"
                   " imu_euler_yaw imu_euler_pitch imu_euler_roll yaw_pos pitch_angle"
                   " chassis_yaw chassis_pitch chassis_roll chassis_x chassis_y chassis_z"
                   " yaw_big_pos yaw_small_pos bs_imu_euler_yaw bs_imu_euler_pitch"
-                  " bs_imu_euler_roll bs_pitch_angle\n";
-    info_file_ << "# 列 4..14 = 单 yaw 包（ExtraInputInfo::single；当前为大小 yaw 构型时写 nan）"
-                  "；列 15..20 = 大小 yaw 包（ExtraInputInfo::big_small；当前为单 yaw 构型时写 nan）\n";
+                  " bs_imu_euler_roll bs_pitch_angle bs_roll_angle\n";
+    info_file_ << "# 列 4..14 = 单 yaw 包（ExtraInputInfo::single；BIG_SMALL / ROLL_GIMBAL 双 yaw 构型写 nan）"
+                  "；列 15..20 = big_small 包（ExtraInputInfo::big_small；BIG_SMALL / ROLL_GIMBAL 共用，单 yaw 构型写 nan）"
+                  "；列 21 = ROLL_GIMBAL 控制器反馈的真实 roll 关节角（其他构型写 nan）\n";
 
     started_ = true;
     stopped_no_space_ = false;
@@ -194,7 +195,8 @@ bool FrameRecorder::recordFrame(cv::Mat frame,
                << extra_info.big_small.imu_euler_yaw << " "
                << extra_info.big_small.imu_euler_pitch << " "
                << extra_info.big_small.imu_euler_roll << " "
-               << extra_info.big_small.pitch_angle << "\n";
+               << extra_info.big_small.pitch_angle << " "
+               << extra_info.big_small.roll_angle << "\n";
     ++frame_index_;
     return true;
 }

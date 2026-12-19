@@ -2,6 +2,7 @@
 #include "common/TransformTree/TfTreeSync.h"
 #include "common/Output/VisualizeOutput.h"
 #include "common/RobotConfig.h"
+#include "common/RollGimbal/RollGimbalKinematics.h"
 #include "Armor/ArmorModel.h"
 #include "PowerRune/TargetPositionCalculator.h"
 
@@ -111,20 +112,31 @@ void drawGimbalYAxisOverlays(cv::Mat& img, const SequencePredictor::Result& seq,
     drawCamYAxisCrosshair(img, cur_world, cur_tree, proj, cv::Scalar(0, 255, 0), false);
 
     // 需要的云台位姿：底盘沿用当前树状态，yaw/pitch 关节角 = 解算原始关节角
-    // （大小 yaw 构型：item.gimbal_yaw 是两级关节角之和 θ_big+θ_small，
-    //   这里沿用当前树的大 yaw 关节角，小 yaw 取差值 ⇒ head 朝向与单 yaw 构型一致）
+    // （双 yaw 构型：item.gimbal_yaw 是两级关节角之和 θ_big+θ_small，这里沿用当前树的
+    //   大 yaw 关节角，小 yaw 取差值 ⇒ head 朝向与单 yaw 构型一致；
+    //   ROLL_GIMBAL：沿用当前大 yaw 关节角，小 yaw 与 pitch 由 virtualAimToJoints 换算）
     req_tree.unlock();
     {
         const RobotTfTree::State st = cur_tree.saveState();
         req_tree.setChassisPosition(st.chassisPosition[0], st.chassisPosition[1], st.chassisPosition[2]);
         req_tree.setChassisEuler(st.chassisEuler[0], st.chassisEuler[1], st.chassisEuler[2]);
-        if (req_tree.isBigSmallYaw()) {
+        if (req_tree.isDualYaw()) {
             req_tree.setYawBig(st.yawBig);
-            req_tree.setYawSmall(item.gimbal_yaw - st.yawBig);
+            if (req_tree.isRollGimbal()) {
+                // 复现需要的云台位姿时使用当前树保存的真实 roll 关节角（与 TfTreeSync 同一来源）
+                req_tree.setRoll(st.roll);
+                const rgr::JointAim j = rgr::virtualAimToJoints(
+                    item.gimbal_yaw, item.gimbal_pitch, st.yawBig, st.roll);
+                req_tree.setYawSmall(j.small_yaw);
+                req_tree.setPitch(j.pitch);
+            } else {
+                req_tree.setYawSmall(item.gimbal_yaw - st.yawBig);
+                req_tree.setPitch(item.gimbal_pitch);
+            }
         } else {
             req_tree.setYaw(item.gimbal_yaw);
+            req_tree.setPitch(item.gimbal_pitch);
         }
-        req_tree.setPitch(item.gimbal_pitch);
     }
     req_tree.lockAndComputeCache();
     const cv::Vec3f req_world = req_tree.transformPoint(RobotTfTree::CAMERA, RobotTfTree::WORLD,
@@ -224,7 +236,8 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
 
     vis.robot_state = rc ? rc->getState() : tcs::RobotController::State{};
 
-    // ── 大小 yaw 构型数据（仅 mode = big_small：控制器状态快照 + 拆分器诊断）──
+    // ── 双 yaw 构型数据（BIG_SMALL / ROLL_GIMBAL 共用 vis.big_small：
+    //    控制器状态快照 + 拆分器诊断）──
     if (ctx.yaw_mode == YawMode::BIG_SMALL) {
         const bsy::RobotState& bs = ctx.bsy_state;
         vis.big_small.valid             = true;
@@ -250,6 +263,39 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
             RobotConfig::instance().common.bigSmallYaw.bigSmall.tf;
         vis.big_small.small_axis_offset = cv::Vec3f(tf_bs.smallYawOffsetX, tf_bs.smallYawOffsetY,
                                                     tf_bs.smallYawOffsetZ);
+    } else if (ctx.yaw_mode == YawMode::ROLL_GIMBAL) {
+        const rgr::RobotState& rs = ctx.rgr_state;
+        const auto& sent = ctx.rgr_sent;
+        vis.big_small.valid             = true;
+        vis.big_small.yaw_big_joint     = rs.yaw_big_joint;
+        vis.big_small.yaw_small_joint   = rs.yaw_small_joint;
+        vis.big_small.yaw_big_azimuth   = rs.yaw_big_azimuth;
+        vis.big_small.yaw_small_azimuth = rs.yaw_small_azimuth;
+        vis.big_small.small_ref_over_limit = ctx.split_diag.over_limit;
+        // 参考首元素：rgr_sent 记录实际下发的首元素关节目标（大 yaw 已 wrap 到 [-π, π]，
+        // 子模组内部按相邻最短角差展开多圈、不限制累计转角），换算为连续的世界虚拟方位角：
+        // 先把 wrap 的大 yaw 目标还原到与当前连续大 yaw 关节角最近的同圈值，再加底盘 yaw。
+        // ψ_big* = chassis_yaw + θ_big*；ψ_small* = ψ_big* + θ_small*；未下发时回退当前方位角。
+        if (sent.valid) {
+            const double big_target_cont =
+                rs.yaw_big_joint +
+                std::remainder(sent.big_yaw_front - rs.yaw_big_joint, 2.0 * M_PI);
+            vis.big_small.big_ref_front = rs.info_chassis_yaw + big_target_cont;
+            vis.big_small.small_ref_front = vis.big_small.big_ref_front + sent.small_yaw_front;
+        } else {
+            vis.big_small.big_ref_front = rs.yaw_big_azimuth;
+            vis.big_small.small_ref_front = rs.yaw_small_azimuth;
+        }
+        vis.big_small.split_valid       = ctx.split_diag.valid;
+        vis.big_small.split_jump_count  = ctx.split_diag.jump_count;
+        vis.big_small.split_unlimited_episodes = ctx.split_diag.unlimited_episodes;
+        vis.big_small.split_over_limit  = ctx.split_diag.over_limit;
+        vis.big_small.split_theta_small_max_abs = ctx.split_diag.theta_small_max_abs;
+        vis.big_small.split_soft_min    = ctx.split_diag.soft_min;
+        vis.big_small.split_soft_max    = ctx.split_diag.soft_max;
+        // 小 yaw 轴相对大 yaw 轴的有效偏移（大 yaw 系）：roll 节点位置 +
+        // Ry(当前真实 roll 角)·small yaw 节点位置（取变换树同一实现）
+        vis.big_small.small_axis_offset = tree_.effectiveSmallYawAxisOffset();
     }
 
     vis.fps = fps_.fps();

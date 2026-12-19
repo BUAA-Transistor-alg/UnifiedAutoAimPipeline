@@ -213,6 +213,14 @@ SequencePredictor::Result SequencePredictor::predict(const bsy::RobotState& st,
     return predictImpl(snapshotFromBigSmall(st, bullet_velocity), predictor, timestamp);
 }
 
+SequencePredictor::Result SequencePredictor::predict(const rgr::RobotState& st,
+                                           const Predictor& predictor,
+                                           const std::chrono::steady_clock::time_point& timestamp,
+                                           double bullet_velocity)
+{
+    return predictImpl(snapshotFromRollGimbal(st, bullet_velocity), predictor, timestamp);
+}
+
 // 单 yaw 构型的输入快照：姿态读 st.strict、自瞄开关读 st.mcu；
 // 弹速由调用方传入（main 电控遥测最新值，见 common/McuTelemetry.h，恒为合法值），
 // 此处不再读 st.mcu
@@ -252,6 +260,24 @@ SequencePredictor::snapshotFromBigSmall(const bsy::RobotState& st,
     return in;
 }
 
+// roll_gimbal 构型的输入快照（适配器状态包 → ExtraInputInfo 的 big_small 包 + 开关 +
+// 控制器 MPC 预测的大 yaw 关节角序列）。弹速同样由调用方传入（main 电控遥测最新值）
+SequencePredictor::InputSnapshot
+SequencePredictor::snapshotFromRollGimbal(const rgr::RobotState& st,
+                                          double bullet_velocity) const {
+    InputSnapshot in;
+    in.big_small = true;
+    in.roll_gimbal = true;
+    in.info = rgr::toExtraInputInfo(st);
+    in.bullet_velocity     = bullet_velocity;
+    in.auto_aim_switch     = (st.tracking_switch == 1);
+    // 底盘 yaw 修正项：严格反解的 chassis 欧拉 yaw（ZXY，与树的 chassis 欧拉角同一约定）
+    in.chassis_yaw_correction = st.info_chassis_yaw;
+    // 控制器 solution->predicted_angle 的大 yaw 关节角序列（行 i 对应 (i+1)·dt_control）
+    in.pred_big_joint_seq     = st.pred_big_joint_seq;
+    return in;
+}
+
 // 中心瞄准夹角（需求1，rad，(-π, π]）：方向向量 = 中心位置 − 瞄准点位置，
 // 中心瞄准向量 = 中心位置 − 自身 yaw 轴旋转中心；两者投影到 xy 平面后，
 // 求方向向量相对中心瞄准向量的有向夹角（方向向量逆时针为正，即
@@ -272,10 +298,35 @@ double SequencePredictor::centerAimAngle(const cv::Vec3f& center, const cv::Vec3
     return std::atan2(cross, dot);
 }
 
-// 任意时刻的大 yaw 关节角（仅 BIG_SMALL）：与 buildYawBigSequence 同一时间轴
+// 任意时刻的大 yaw 关节角（仅双 yaw）：与 buildYawBigSequence 同一时间轴
 // （返回点索引 i 对应 (i+1)·dt_control），线性插值 + 超出覆盖区间末值保持；
 // MPC 预测序列不可用时退回上一轮解算序列（按索引夹取），再没有用当帧实测 θ_big。
+//   BIG_SMALL  ：pred_big_azimuth_seq 为世界方位角序列（行 0 = 当前时刻），
+//                插值下标 = t/dt_control，再减当帧底盘 yaw 得关节角；
+//   ROLL_GIMBAL：pred_big_joint_seq 为关节角序列（行 0 对应 dt_control），
+//                插值下标 = t/dt_control − 1。
 float SequencePredictor::yawBigAtTime(const InputSnapshot& in, double t) const {
+    if (in.roll_gimbal) {
+        const std::vector<double>& joint_seq = in.pred_big_joint_seq;
+        if (!joint_seq.empty()) {
+            const int nLast = (int)joint_seq.size() - 1;
+            double idx_f = t / dt_control_ - 1.0;     // 行 i 对应 (i+1)·dt_control
+            if (idx_f < 0.0) idx_f = 0.0;
+            if (idx_f > (double)nLast) idx_f = (double)nLast;   // 超出覆盖区间：末值保持
+            const int i0 = (int)std::floor(idx_f);
+            const int i1 = std::min(i0 + 1, nLast);
+            const double f = idx_f - (double)i0;
+            return (float)((double)joint_seq[(size_t)i0] * (1.0 - f) +
+                           (double)joint_seq[(size_t)i1] * f);
+        }
+        // 退路：上一轮解算所用的逐点序列（第 i 点对应 (i+1)·dt），再回退当帧 θ_big
+        if (!last_yaw_big_seq_.empty()) {
+            const double idx_f = std::max(0.0, t / dt_control_ - 1.0);
+            const size_t k = std::min((size_t)idx_f, last_yaw_big_seq_.size() - 1);
+            return last_yaw_big_seq_[k];
+        }
+        return (float)in.info.big_small.yaw_big_pos;
+    }
     const std::vector<double>& seq = in.pred_big_azimuth_seq;
     if (!seq.empty()) {
         const int nLast = (int)seq.size() - 1;
@@ -365,9 +416,10 @@ int SequencePredictor::selectFastAimPlate(
     return (best >= 0) ? best : fallback;
 }
 
-// 逐返回点的大 yaw 关节角序列（仅 BIG_SMALL 使用）：
-//   θ_big(t) = ψ_big_pred(t) − ψ_chassis（当帧）
-//   ψ_big_pred 取 MPC 预测序列（线性插值，超出覆盖区间保持最后一个值）；
+// 逐返回点的大 yaw 关节角序列（仅双 yaw 使用）：
+//   BIG_SMALL  ：θ_big(t) = ψ_big_pred(t) − ψ_chassis（当帧），ψ_big_pred 取 MPC 预测
+//                世界方位角序列（线性插值，超出覆盖区间保持最后一个值）；
+//   ROLL_GIMBAL：直接取控制器预测的大 yaw 关节角序列（行 i 对应 (i+1)·dt_control）；
 //   不可用时退回上一轮解算序列（按索引夹取），再没有则用当帧实测 θ_big。
 std::vector<float> SequencePredictor::buildYawBigSequence(const InputSnapshot& in,
                                                           int total_points) const {
@@ -533,7 +585,8 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
     const int U = (int)solve_idx.size();
     const size_t T = gimbals_.size();
 
-    // ── 大小 yaw 构型：逐返回点的大 yaw 关节角 θ_big（世界方位角预测序列 − 当帧底盘 yaw）──
+    // ── 双 yaw 构型：逐返回点的大 yaw 关节角 θ_big（BIG_SMALL 由世界方位角预测序列
+    //    − 当帧底盘 yaw；ROLL_GIMBAL 直接取控制器预测关节角序列）──
     // 用于逐点求“有效 yaw 旋转中心”（小 yaw 轴偏移随大 yaw 旋转），并作为 MPC 不可用时的退路。
     std::vector<float> yaw_big_seq;
     if (in.big_small) {

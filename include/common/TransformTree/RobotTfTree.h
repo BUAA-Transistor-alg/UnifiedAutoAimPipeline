@@ -11,51 +11,76 @@
 
 // 基于 TransformTreeManager 实现的机器人坐标系变换树。
 //
-// yaw 构型在**构造时**由 RobotConfig::common.bigSmallYaw.mode 定型，运行中不可切换：
-//   - YawMode::SINGLE（单 yaw，旧）：
+// yaw 构型在**构造时**由 RobotConfig::common.big_small_yaw.mode 定型，运行中不可切换：
+//   - YawMode::SINGLE（单 yaw）：
 //        root -> world -> chassis -> yaw -> pitch -> head -> (imu, camera, muzzle)
 //        yaw 节点（setYaw）即云台 yaw 关节（相对底盘单关节）；
-//   - YawMode::BIG_SMALL（大/小双 yaw，新）：
+//   - YawMode::BIG_SMALL（大/小双 yaw）：
 //        root -> world -> chassis -> yaw_big -> yaw_small -> pitch -> head -> (imu, camera, muzzle)
 //        yaw_big（setYawBig）：大 yaw 关节（相对底盘）；
 //        yaw_small（setYawSmall）：小 yaw 关节（相对大 yaw），其节点位置 = 配置里
 //        小 yaw 轴相对大 yaw 轴的 xyz 偏移（**大 yaw 系**，随大 yaw 一起旋转）；
 //        「云台瞄准方向」由两级之和决定（θ_big + θ_small），见 GimbalSolver。
+//   - YawMode::ROLL_GIMBAL（大/小双 yaw + roll）：
+//        root -> world -> chassis -> yaw_big -> roll -> yaw_small -> pitch -> head -> (imu, camera, muzzle)
+//        roll 节点欧拉角 (0, 0, roll)（绕 y 轴），roll 角由 setRoll 每帧写入**控制器反馈的
+//        真实 roll 关节角**（ExtraInputInfo::big_small.roll_angle，不使用固定锁定角）；
+//        roll / yaw_small / pitch 节点位置均取配置的 3D 关节偏移；
+//        yaw_big（setYawBig）/ yaw_small（setYawSmall）语义与 BIG_SMALL 相同（θ_big / θ_small）。
 //
-// ⚠ 给后续修改者：**越界调用立刻抛出 std::logic_error**（例如 BIG_SMALL 构型下调
-//   setYaw / 用 RobotTfTree::YAW 取节点），绝不静默按另一种构型的语义执行。
+// 两种双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）共用 setYawBig / setYawSmall / yawBig / yawSmall；
+// 「云台瞄准方向」的虚拟纯 yaw 链以 effectiveSmallYawAxisOffset() 为小 yaw 轴偏移。
+//
+// ⚠ 给后续修改者：**越界调用立刻抛出 std::logic_error**（例如双 yaw 构型下调 setYaw /
+//   用 RobotTfTree::YAW 取节点），绝不静默按另一种构型的语义执行。
 class RobotTfTree {
 public:
     RobotTfTree();
 
     // 当前构型（构造时定型）
     YawMode yawMode() const { return yaw_mode_; }
+    // 严格判定：仅 BIG_SMALL 为 true（所有通用双 yaw 判断一律用 isDualYaw()）
     bool isBigSmallYaw() const { return yaw_mode_ == YawMode::BIG_SMALL; }
+    bool isRollGimbal() const { return yaw_mode_ == YawMode::ROLL_GIMBAL; }
+    // 是否为双 yaw 构型（BIG_SMALL 或 ROLL_GIMBAL，即 mode != SINGLE）
+    bool isDualYaw() const { return yaw_mode_ != YawMode::SINGLE; }
 
-    // chassis 位置与欧拉角设置接口（两构型通用）
+    // chassis 位置与欧拉角设置接口（所有构型通用）
     void setChassisPosition(float x, float y, float z);
     void setChassisEuler(float yaw, float pitch, float roll);
 
     // ── yaw 关节设置（按构型区分，越界调用抛出 std::logic_error）──
     // 单 yaw 构型（SINGLE）：yaw 关节角（绕 z 轴）
     void setYaw(float yaw);
-    // 大小 yaw 构型（BIG_SMALL）：大 yaw 关节角（相对底盘，绕 z 轴）
+    // 双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）：大 yaw 关节角（相对底盘，绕 z 轴）
     void setYawBig(float yaw_big);
-    // 大小 yaw 构型（BIG_SMALL）：小 yaw 关节角（相对大 yaw，绕 z 轴）
+    // 双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）：小 yaw 关节角（相对前一级，绕 z 轴）
     void setYawSmall(float yaw_small);
 
     // ── yaw 关节读取（按构型区分，越界调用抛出 std::logic_error）──
     float yawSingle() const;   // SINGLE：yaw 关节角
-    float yawBig() const;      // BIG_SMALL：大 yaw 关节角
-    float yawSmall() const;    // BIG_SMALL：小 yaw 关节角
+    float yawBig() const;      // 双 yaw：大 yaw 关节角
+    float yawSmall() const;    // 双 yaw：小 yaw 关节角
 
-    // pitch 关节（绕 x 轴），两构型通用
+    // ROLL_GIMBAL 专用：roll 关节角（绕 y 轴，rad；控制器反馈的真实值，每帧由 TfTreeSync 写入）
+    void setRoll(float roll);
+    float rollAngle() const;
+
+    // pitch 关节（绕 x 轴），所有构型通用
     void setPitch(float pitch);
 
-    // 小 yaw 轴相对大 yaw 轴的偏移（**大 yaw 系**，米；来自配置
-    // common.big_small_yaw.big_small.tf.small_yaw_offset_*）。
-    // SINGLE 构型下返回零向量（该构型不存在小 yaw 轴）。
+    // 小 yaw 节点相对父节点的偏移（米）：
+    //   BIG_SMALL  ：small yaw 轴相对大 yaw 轴的偏移（大 yaw 系，来自配置 tf.small_yaw_offset_*）；
+    //   ROLL_GIMBAL：small yaw 轴相对 roll 的偏移（roll 系，来自配置 tf.small_yaw_joint_offset_*）；
+    //   SINGLE     ：零向量（该构型不存在小 yaw 轴）。
     cv::Vec3f smallYawAxisOffset() const { return small_yaw_axis_offset_; }
+
+    // 小 yaw 轴相对大 yaw 轴的**有效**偏移（**大 yaw 系**，米；GimbalSolver 解算虚拟 yaw 链用）：
+    //   SINGLE     ：零向量；
+    //   BIG_SMALL  ：small yaw 节点位置（= 配置小 yaw 轴偏移）；
+    //   ROLL_GIMBAL：roll 节点位置 + Ry(当前 roll 关节角)·small yaw 节点位置
+    //                （随 setRoll 写入的真实 roll 角实时变化）。
+    cv::Vec3f effectiveSmallYawAxisOffset() const;
 
     void unlock();
     void lockAndComputeCache();
@@ -71,8 +96,9 @@ public:
         cv::Vec3f chassisPosition = cv::Vec3f(0.0f, 0.0f, 0.0f);
         cv::Vec3f chassisEuler    = cv::Vec3f(0.0f, 0.0f, 0.0f);
         float yaw      = std::numeric_limits<float>::quiet_NaN();  // SINGLE 专用
-        float yawBig   = std::numeric_limits<float>::quiet_NaN();  // BIG_SMALL 专用
-        float yawSmall = std::numeric_limits<float>::quiet_NaN();  // BIG_SMALL 专用
+        float yawBig   = std::numeric_limits<float>::quiet_NaN();  // 双 yaw 专用
+        float yawSmall = std::numeric_limits<float>::quiet_NaN();  // 双 yaw 专用
+        float roll     = std::numeric_limits<float>::quiet_NaN();  // ROLL_GIMBAL 专用
         float pitch    = 0.0f;
         bool  locked   = false;
         YawMode mode   = YawMode::SINGLE;   // 保存时的构型（restoreState 会校验）
@@ -91,8 +117,9 @@ public:
     static constexpr const char* WORLD   = "world";
     static constexpr const char* CHASSIS = "chassis";
     static constexpr const char* YAW     = "yaw";        // SINGLE 构型的 yaw 关节
-    static constexpr const char* YAW_BIG   = "yaw_big";  // BIG_SMALL 构型的大 yaw 关节
-    static constexpr const char* YAW_SMALL = "yaw_small";// BIG_SMALL 构型的小 yaw 关节
+    static constexpr const char* YAW_BIG   = "yaw_big";  // 双 yaw 构型的大 yaw 关节
+    static constexpr const char* ROLL      = "roll";     // ROLL_GIMBAL 构型的 roll 关节
+    static constexpr const char* YAW_SMALL = "yaw_small";// 双 yaw 构型的小 yaw 关节
     static constexpr const char* PITCH   = "pitch";
     static constexpr const char* HEAD    = "head";
     static constexpr const char* IMU     = "imu";
@@ -101,7 +128,9 @@ public:
 
 private:
     // 构型校验：不符则抛出 std::logic_error（what = 调用者名字）
-    void requireMode(YawMode expected, const char* what) const;
+    void requireSingle(const char* what) const;
+    void requireDual(const char* what) const;
+    void requireRoll(const char* what) const;
 
     TransformTreeManager manager_;
     YawMode     yaw_mode_ = YawMode::SINGLE;

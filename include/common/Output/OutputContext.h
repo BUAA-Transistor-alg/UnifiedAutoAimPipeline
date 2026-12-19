@@ -23,6 +23,7 @@
 
 #include "common/Ballistic/SequencePredictor.h"
 #include "common/BigSmallYaw/RobotStateForBigSmallYaw.h"
+#include "common/RollGimbal/RobotStateForRollGimbal.h"
 #include "common/RobotConfig.h"
 
 struct OutputContext {
@@ -33,8 +34,12 @@ struct OutputContext {
     YawMode yaw_mode = YawMode::SINGLE;
 
     // 新构型（大小 yaw）当帧控制器状态快照：**仅** mode = BIG_SMALL 时由 main 弹道线程
-    // 填充（供新构型云台输出模式与可视化使用）；单 yaw 构型下保持默认值（valid = false）
+    // 填充（供新构型云台输出模式与可视化使用）；其他构型下保持默认值（valid = false）
     bsy::RobotState bsy_state;
+
+    // roll_gimbal 构型当帧控制器状态快照：**仅** mode = ROLL_GIMBAL 时由 main 弹道线程
+    // 填充（供云台输出模式与可视化使用）；其他构型下保持默认值（valid = false）
+    rgr::RobotState rgr_state;
 
     // main 弹道线程每帧写入：当帧 SequencePredictor::predict 的结果
     // （无有效预测 / 已被 invalidate 时保持默认无效 Result，输出模式进入保持模式）
@@ -84,6 +89,21 @@ struct OutputContext {
         bool        fire_front = false;
         int         big_len = 0, small_len = 0, pitch_len = 0, fire_len = 0;
     } bsy_sent;
+
+    // roll_gimbal 构型：本帧**实际下发给子模组**的内容快照（GimbalOutputForRollGimbal
+    // 在每次 tcrg::control::RobotController::set() 前回写；其他构型 / 未开启云台输出时
+    // valid = false）。big/small/pitch 均为**关节目标角**（rad），不是世界方位角；
+    // 大 yaw 的累计转角不设限位，下发时按单圈 [-π, π] 表示（子模组内部按相邻最短角差展开
+    // 多圈）。序列类字段只记录首元素 + 长度，供覆盖层显示当前下发信息。
+    struct RollGimbalSent {
+        bool        valid = false;
+        const char* kind = "";                 // 下发路径：predict / scan / hold / hold(sentry)
+        double      big_yaw_front = 0.0;       // 大 yaw 关节目标单圈表示（rad，[-π, π]）
+        double      small_yaw_front = 0.0;     // 小 yaw 关节目标（rad）
+        double      pitch_front = 0.0;         // pitch 关节目标（rad）
+        bool        fire_front = false;        // 本帧快门状态（fire_out 首元素）
+        int         big_len = 0, small_len = 0, pitch_len = 0;
+    } rgr_sent;
 };
 
 #endif // OUTPUT_CONTEXT_H

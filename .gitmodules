@@ -7,3 +7,7 @@
 	path = sub_module/TorqueControllerForBigSmallYaw_v2
 	url = https://github.com/BUAA-Transistor-alg/TorqueControllerForBigSmallYaw_v2.git
 	branch = main
+[submodule "sub_module/TorqueControllerForRollGimbal"]
+	path = sub_module/TorqueControllerForRollGimbal
+	url = https://github.com/BUAA-Transistor-alg/TorqueControllerForRollGimbal
+	branch = main

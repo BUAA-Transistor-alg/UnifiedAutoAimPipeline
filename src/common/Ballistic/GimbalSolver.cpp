@@ -31,9 +31,9 @@ GimbalSolver::GimbalSolver(std::shared_ptr<SelfMotionState> self_motion)
     pitch_step_         = cfg.common.gimbal.pitchSearchStep;
 }
 
-// ============ 只读发射几何快照（单 yaw / 大小 yaw） ============
+// ============ 只读发射几何快照（单 yaw / 双 yaw） ============
 GimbalSolver::LaunchGeometry GimbalSolver::captureLaunchGeometry(float yawBig) const {
-    const EvalContext ctx = tree_->isBigSmallYaw() && std::isfinite(yawBig)
+    const EvalContext ctx = tree_->isDualYaw() && std::isfinite(yawBig)
         ? buildContext(yawBig) : buildContext();
     LaunchGeometry geometry;
     for (int i = 0; i < 3; ++i) {
@@ -121,28 +121,29 @@ void GimbalSolver::setYawSmall(float yaw_small) {
 }
 
 // ============================================================================
-// 有效 yaw 旋转中心（大小 yaw 构型的几何核心）
+// 有效 yaw 旋转中心（双 yaw 构型的几何核心）
 //
 // 单 yaw 构型：chassis -> yaw，yaw 节点自身的固定位置就是旋转中心位置。
-// 大小 yaw 构型：chassis -> yaw_big -> yaw_small，小 yaw 的旋转中心相对底盘 =
-//     p_big + Rz(θ_big)·p_small
-// （p_big = yaw_big 节点相对 chassis 的位置，p_small = yaw_small 节点相对 yaw_big 的
-//   位置 = 配置里小 yaw 轴相对大 yaw 轴的偏移，随大 yaw 旋转）。
-// 由于两级都绕 z 旋转且 pitch 及以下全部位于 yaw_small 之下，把旋转中心这样取定后，
-// 「绕总角 θ_big+θ_small 旋转」的表达式与单 yaw 构型完全同形，解算公式无需修改。
+// 双 yaw 构型：小 yaw 的虚拟旋转中心相对底盘 =
+//     p_big + Rz(θ_big)·p_small_eff
+// （p_big = yaw_big 节点相对 chassis 的位置，p_small_eff =
+//   RobotTfTree::effectiveSmallYawAxisOffset()：BIG_SMALL 为 yaw_small 节点相对 yaw_big
+//   的位置；ROLL_GIMBAL 为 roll 偏移 + Ry(当前真实 roll 角)·yaw_small 相对 roll 的偏移，
+//   随控制器反馈的 roll 角每帧变化；二者都随大 yaw 旋转）。
+// 由于 pitch 及以下全部位于 yaw_small 之下，把旋转中心这样取定后，
+// 「绕虚拟总角 θ_big+θ_small 旋转」的表达式与单 yaw 构型完全同形，解算公式无需修改。
 // ============================================================================
 cv::Vec3f GimbalSolver::effectiveYawPos(float yawBig) const {
     const TransformTreeManager& mgr = tree_->manager();
-    if (!tree_->isBigSmallYaw()) {
+    if (!tree_->isDualYaw()) {
         // 单 yaw：直接取 yaw 节点位置（yawBig 参数不使用）
         if (auto n = mgr.getNode(RobotTfTree::YAW)) return n->getPosition();
         return cv::Vec3f(0.0f, 0.0f, 0.0f);
     }
-    auto bigNode   = mgr.getNode(RobotTfTree::YAW_BIG);
-    auto smallNode = mgr.getNode(RobotTfTree::YAW_SMALL);
-    if (!bigNode || !smallNode) return cv::Vec3f(0.0f, 0.0f, 0.0f);
+    auto bigNode = mgr.getNode(RobotTfTree::YAW_BIG);
+    if (!bigNode) return cv::Vec3f(0.0f, 0.0f, 0.0f);
     const cv::Vec3f pBig   = bigNode->getPosition();
-    const cv::Vec3f pSmall = smallNode->getPosition();   // 大 yaw 系下的偏移
+    const cv::Vec3f pSmall = tree_->effectiveSmallYawAxisOffset();   // 大 yaw 系下的偏移
     const float sy = std::sin(yawBig), cy = std::cos(yawBig);
     return cv::Vec3f(pBig[0] + pSmall[0] * cy - pSmall[1] * sy,
                      pBig[1] + pSmall[0] * sy + pSmall[1] * cy,
@@ -150,7 +151,7 @@ cv::Vec3f GimbalSolver::effectiveYawPos(float yawBig) const {
 }
 
 cv::Vec3f GimbalSolver::effectiveYawPos() const {
-    if (!tree_->isBigSmallYaw()) return effectiveYawPos(0.0f);
+    if (!tree_->isDualYaw()) return effectiveYawPos(0.0f);
     return effectiveYawPos(tree_->yawBig());   // 用内部树当前的大 yaw 关节角
 }
 
@@ -158,10 +159,10 @@ void GimbalSolver::setPitch(float pitch) {
     tree_->setPitch(pitch);
 }
 
-// 当前两级 yaw 关节角之和（SINGLE = yaw 关节角；BIG_SMALL = θ_big + θ_small）
+// 当前两级 yaw 关节角之和（SINGLE = yaw 关节角；双 yaw = θ_big + θ_small）
 float GimbalSolver::currentTotalYaw() const {
     const TransformTreeManager& mgr = tree_->manager();
-    if (!tree_->isBigSmallYaw()) {
+    if (!tree_->isDualYaw()) {
         if (auto n = mgr.getNode(RobotTfTree::YAW)) return n->getEuler()[0];
         return 0.0f;
     }
@@ -174,7 +175,7 @@ float GimbalSolver::currentTotalYaw() const {
 
 // ============================================================================
 // yaw 解算（由 RobotTfTree::computeYawToAimTarget 迁移而来，推广到任意 pitch，
-// 并推广到大小 yaw 构型：ctx.yawPos 取“有效 yaw 旋转中心”，解出的 yaw = θ_big + θ_small）
+// 并推广到双 yaw 构型：ctx.yawPos 取“有效 yaw 旋转中心”，解出的 yaw = θ_big + θ_small）
 // ============================================================================
 bool GimbalSolver::computeYawToAimTarget(const cv::Vec3f& targetWorld, float pitch,
                                          float& yawOut) const {
@@ -183,10 +184,10 @@ bool GimbalSolver::computeYawToAimTarget(const cv::Vec3f& targetWorld, float pit
 
 bool GimbalSolver::computeYawToAimTarget(const cv::Vec3f& targetWorld, float pitch, float yawBig,
                                          float& yawOut) const {
-    if (!tree_->isBigSmallYaw()) {
+    if (!tree_->isDualYaw()) {
         throw std::logic_error("GimbalSolver: computeYawToAimTarget(..., yawBig, ...) 只适用于"
-                               "大小 yaw 构型（common.big_small_yaw.mode = big_small）；"
-                               "单 yaw 构型请使用不带 yawBig 的重载");
+                               "双 yaw 构型（common.big_small_yaw.mode = big_small / "
+                               "roll_gimbal）；单 yaw 构型请使用不带 yawBig 的重载");
     }
     return computeYawToAimTargetImpl(buildContext(yawBig), targetWorld, pitch, yawOut);
 }
@@ -335,7 +336,7 @@ GimbalSolver::EvalContext GimbalSolver::buildContext() const {
         ctx.chassisPos = n->getPosition();
         ctx.Rc = CoordinateTransform::eulerToRotationMatrix(n->getEuler());
     }
-    // 有效 yaw 旋转中心（SINGLE = yaw 节点；BIG_SMALL = p_big + Rz(θ_big)·p_small）
+    // 有效 yaw 旋转中心（SINGLE = yaw 节点；双 yaw = p_big + Rz(θ_big)·p_small_eff）
     ctx.yawPos = effectiveYawPos();
     ctx.totalYaw = currentTotalYaw();
     if (auto n = mgr.getNode(RobotTfTree::PITCH))  ctx.pitchPos = n->getPosition();
@@ -346,9 +347,9 @@ GimbalSolver::EvalContext GimbalSolver::buildContext() const {
 }
 
 GimbalSolver::EvalContext GimbalSolver::buildContext(float yawBig) const {
-    if (!tree_->isBigSmallYaw()) {
-        throw std::logic_error("GimbalSolver: buildContext(yawBig) 只适用于大小 yaw 构型"
-                               "（common.big_small_yaw.mode = big_small）");
+    if (!tree_->isDualYaw()) {
+        throw std::logic_error("GimbalSolver: buildContext(yawBig) 只适用于双 yaw 构型"
+                               "（common.big_small_yaw.mode = big_small / roll_gimbal）");
     }
     EvalContext ctx;
     const TransformTreeManager& mgr = tree_->manager();
@@ -466,9 +467,10 @@ bool GimbalSolver::computePitchToAimTarget(const cv::Vec3f& targetWorld, float y
                                            float& pitchOut, double& minDistanceOut,
                                            double& minDistancePlaneOut,
                                            double& flightTimeOut) const {
-    if (!tree_->isBigSmallYaw()) {
+    if (!tree_->isDualYaw()) {
         throw std::logic_error("GimbalSolver: computePitchToAimTarget(..., yawBig, ...) 只适用于"
-                               "大小 yaw 构型（common.big_small_yaw.mode = big_small）");
+                               "双 yaw 构型（common.big_small_yaw.mode = big_small / "
+                               "roll_gimbal）");
     }
     const EvalContext ctx = buildContext(yawBig);
     return computePitchToAimTargetImpl(ctx, targetWorld, yaw, bulletVelocity,
@@ -538,8 +540,8 @@ bool GimbalSolver::computePitchToAimTargetImpl(const EvalContext& ctx,
 // ============================================================================
 GimbalSolver::AimResult GimbalSolver::solveAim(const cv::Vec3f& targetWorld,
                                                double bulletVelocity) const {
-    // 单 yaw 构型：等价于“按内部树当前 θ_yaw 解算”
-    if (tree_->isBigSmallYaw()) {
+    // 单 yaw 构型：等价于“按内部树当前 θ_yaw 解算”；双 yaw：按当前 θ_big
+    if (tree_->isDualYaw()) {
         return solveAim(targetWorld, bulletVelocity, tree_->yawBig());
     }
     return solveAimImpl(targetWorld, bulletVelocity, /*useYawBig=*/false, 0.0f);
@@ -547,9 +549,9 @@ GimbalSolver::AimResult GimbalSolver::solveAim(const cv::Vec3f& targetWorld,
 
 GimbalSolver::AimResult GimbalSolver::solveAim(const cv::Vec3f& targetWorld,
                                                double bulletVelocity, float yawBig) const {
-    if (!tree_->isBigSmallYaw()) {
-        throw std::logic_error("GimbalSolver: solveAim(target, v, yawBig) 只适用于大小 yaw 构型"
-                               "（common.big_small_yaw.mode = big_small）");
+    if (!tree_->isDualYaw()) {
+        throw std::logic_error("GimbalSolver: solveAim(target, v, yawBig) 只适用于双 yaw 构型"
+                               "（common.big_small_yaw.mode = big_small / roll_gimbal）");
     }
     return solveAimImpl(targetWorld, bulletVelocity, /*useYawBig=*/true, yawBig);
 }

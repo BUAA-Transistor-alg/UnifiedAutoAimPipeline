@@ -18,11 +18,12 @@
  *
  * ⚠ 给后续修改者（构型分离约定，避免静默错误）：
  *   - 单 yaw 构型（YawMode::SINGLE，config common.big_small_yaw.mode = single）
- *     与大小 yaw 构型（YawMode::BIG_SMALL）**关节角的物理含义完全不同**：
+ *     与双 yaw 构型（YawMode::BIG_SMALL / YawMode::ROLL_GIMBAL）**关节角的物理含义完全不同**：
  *       SINGLE    ：仅一个 yaw 关节角（相对底盘），imu_euler 为“IMU 在头上”语义；
- *       BIG_SMALL ：大 yaw 关节角 θ_big（相对底盘）+ 小 yaw 关节角 θ_small（相对大 yaw），
- *                   imu_euler 为 IMU **原始欧拉角**（世界←IMU，随 robot_controller.imu_location
- *                   的安装构型而定，Sentry1 为 ON_HEAD）。
+ *       双 yaw    ：大 yaw 关节角 θ_big（相对底盘）+ 小 yaw 关节角 θ_small（相对前一级），
+ *                   imu_euler 为 IMU 欧拉角（ROLL_GIMBAL 下为子模组标定后的头部欧拉角）。
+ *     BIG_SMALL 与 ROLL_GIMBAL **共用 big_small 包**（关节量语义一致；roll_gimbal 的 roll
+ *     锁定角是配置常量，不在包内）。
  *     因此**两套信息分别打包**（single / big_small），**当前构型用哪一包就只填哪一包**，
  *     另一包**整体置 NaN**（默认构造即为 NaN）：下游任何按错包取值的代码都会立刻
  *     因为 NaN 暴露出来，避免用错语义的角度算出看似合理的姿态。
@@ -31,7 +32,8 @@
  *
  * 各输入模式的填充规则：
  *   - 相机模式（CameraInputMode）：取帧同时刻控制器状态（单 yaw 构型 tcs::RobotController::
- *     State::strict / 大小 yaw 构型 tcbs 状态适配器）填充当前构型包，底盘 xyz 填 0；
+ *     State::strict / 大小 yaw 构型 tcbs 状态适配器 / roll_gimbal 构型 tcrg 状态适配器）填充
+ *     当前构型包，底盘 xyz 填 0；
  *   - 视频模式（VideoInputMode）：录制文件 txt 解析；v2 记录只有单 yaw 包，
  *     v3 记录两包都有（未使用的一包记录为 NaN）；
  *   - 交互模式（InteractiveInputMode）：当前构型包全 0（无云台数据）。
@@ -62,18 +64,21 @@ struct ExtraInputInfo {
         }
     };
 
-    // ── 大小 yaw 构型包（chassis -> yaw_big -> yaw_small -> pitch -> head）──
-    // 关节角语义与子模组 tcbs::com::FullStrictPoseBuilder::StrictPose 一致（严格反解所用值，
-    // wrap 到 (−π, π]）；imu_euler 为 IMU **原始包**的欧拉角（StrictPose 不携带，
-    // 安装构型由 robot_controller.imu_location 决定），不参与变换树/弹道/云台解算，
-    // 只用于有效性判据、录制与显示。
+    // ── 双 yaw 构型包（BIG_SMALL: chassis -> yaw_big -> yaw_small -> pitch -> head；
+    //    ROLL_GIMBAL: chassis -> yaw_big -> roll -> yaw_small -> pitch -> head）──
+    // 关节角语义与子模组严格反解所用值一致（wrap 到 (−π, π]）；imu_euler 为 IMU 欧拉角
+    // （BIG_SMALL 为原始包；ROLL_GIMBAL 为子模组标定后的头部欧拉角），不参与变换树/
+    // 弹道/云台解算，只用于有效性判据、录制与显示。
+    // roll_angle 仅 ROLL_GIMBAL 填写：**控制器反馈的真实 roll 关节角**（变换树 roll 节点
+    // 每帧按该值更新，不使用固定锁定角）；BIG_SMALL 保持 NaN。
     struct BigSmallYawPose {
         double yaw_big_pos     = kNaN;   // 大 yaw 关节角 θ_big（相对底盘，wrap 后）
-        double yaw_small_pos   = kNaN;   // 小 yaw 关节角 θ_small（相对大 yaw，wrap 后）
+        double yaw_small_pos   = kNaN;   // 小 yaw 关节角 θ_small（相对前一级，wrap 后）
         double pitch_angle     = kNaN;   // pitch 关节角
-        double imu_euler_yaw   = kNaN;   // IMU 原始欧拉角（世界←IMU，安装构型见 imu_location）
+        double imu_euler_yaw   = kNaN;   // IMU 欧拉角
         double imu_euler_pitch = kNaN;
         double imu_euler_roll  = kNaN;
+        double roll_angle      = kNaN;   // ROLL_GIMBAL：真实 roll 关节角；BIG_SMALL 保持 NaN
 
         bool valid() const {
             return std::isfinite(yaw_big_pos) && std::isfinite(yaw_small_pos) &&
@@ -97,13 +102,18 @@ struct ExtraInputInfo {
 
     /// 当前构型包是否可用（无云台数据的输入模式填 0 也算可用；NaN 表示“未填/不适用”）
     bool currentPackValid(YawMode mode) const {
-        return (mode == YawMode::SINGLE) ? single.valid() : big_small.valid();
+        if (mode == YawMode::SINGLE) return single.valid();
+        if (mode == YawMode::ROLL_GIMBAL)
+            return big_small.valid() && std::isfinite(big_small.roll_angle);
+        return big_small.valid();
     }
 
     /// 无云台数据时，把**当前构型**的包显式填 0（等价于“关节角全 0”），另一包保持 NaN
     void fillCurrentPackZeros(YawMode mode) {
         if (mode == YawMode::SINGLE) {
             single = SingleYawPose{0.0, 0.0, 0.0, 0.0, 0.0};
+        } else if (mode == YawMode::ROLL_GIMBAL) {
+            big_small = BigSmallYawPose{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         } else {
             big_small = BigSmallYawPose{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         }

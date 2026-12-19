@@ -71,10 +71,10 @@ std::vector<PredictedBallisticSolver::Result> PredictedBallisticSolver::solve(
             const cv::Point3f& pp = pred_list[i];
             const cv::Vec3f pred_point(pp.x, pp.y, pp.z);
 
-            // 大小 yaw 构型：按该预测时刻的大 yaw 关节角解算（有效 yaw 旋转中心随 θ_big 旋转）；
+            // 双 yaw 构型：按该预测时刻的大 yaw 关节角解算（有效 yaw 旋转中心随 θ_big 旋转）；
             // 单 yaw 构型 / 未给出 θ_big 时走原路径
             const GimbalSolver::AimResult aim =
-                (gimbal_->isBigSmallYaw() && std::isfinite(yawBig))
+                (gimbal_->isDualYaw() && std::isfinite(yawBig))
                     ? gimbal_->solveAim(pred_point, gimbal_->bulletVelocity(), yawBig)
                     : gimbal_->solveAim(pred_point);
 

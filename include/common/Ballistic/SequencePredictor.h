@@ -92,6 +92,7 @@
 
 #include "tcs/RobotController.h"
 #include "common/BigSmallYaw/RobotStateForBigSmallYaw.h"
+#include "common/RollGimbal/RobotStateForRollGimbal.h"
 #include "common/SelfMotionState.h"
 #include "common/TaskPool.h"
 #include "common/Ballistic/GimbalSolver.h"
@@ -296,6 +297,21 @@ public:
                    const std::chrono::steady_clock::time_point& timestamp,
                    double bullet_velocity);
 
+    /// 新构型（roll_gimbal，common.big_small_yaw.mode = roll_gimbal）状态包输入版本。
+    /// 与其他版本互不混用（各自只读自己那套包）：
+    ///   - 树同步用 big_small 包（θ_big / θ_small / pitch；ROLL_GIMBAL 复用该包，
+    ///     roll 锁定角为配置常量，不在包内）；
+    ///   - item.yaw 的底盘修正项取严格反解的 chassis 欧拉 yaw（与 BIG_SMALL 相同）；
+    ///   - 逐预测点的大 yaw 关节角 θ_big(t) 取控制器 MPC 预测大 yaw 关节角序列
+    ///     pred_big_joint_seq（序列行 i 对应 (i+1)·dt_control，线性插值 + 末值保持）；
+    ///     不可用时退回上一轮解算所用的 θ_big 序列，再没有则用当帧实测 θ_big；
+    ///   - 解出的 yaw/pitch 是虚拟纯 yaw 链量（输出换算与实际关节换算见
+    ///     RollGimbalKinematics.h），item.yaw 仍为虚拟世界方位角。
+    /// bullet_velocity 语义与其他版本相同（取自 main 电控遥测）。
+    Result predict(const rgr::RobotState& st, const Predictor& predictor,
+                   const std::chrono::steady_clock::time_point& timestamp,
+                   double bullet_velocity);
+
     /// 预测器不可用：重置自身跨帧状态（State）与当前来源记录；
     /// 下次 predict() 从新来源重新开始维护状态
     void invalidate();
@@ -415,39 +431,47 @@ private:
     // 时整体 reset()；详见 PowerRune/PredictedPointSelector.h。
     PredictedPointSelector power_rune_selector_;
 
-    // 上一轮解算所用的逐点大 yaw 关节角序列（仅 BIG_SMALL；MPC 预测序列不可用时的退路）
+    // 上一轮解算所用的逐点大 yaw 关节角序列（仅双 yaw；MPC 预测序列不可用时的退路）
     std::vector<float> last_yaw_big_seq_;
 
-    // ── 构型无关的输入快照（两种构型各自从自己的状态包填充，未使用构型不参与）──
+    // ── 构型无关的输入快照（各构型从自己的状态包填充，未使用构型不参与）──
     struct InputSnapshot {
-        bool   big_small = false;          // 是否大小 yaw 构型
+        bool   big_small = false;          // 是否双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）
+        bool   roll_gimbal = false;        // 是否 ROLL_GIMBAL（θ_big 序列来源 = pred_big_joint_seq）
         ExtraInputInfo info;               // 底盘位姿 + 对应构型的关节角包
         double bullet_velocity = 0.0;   // 恒为合法值（来自 main 电控遥测）
         bool   auto_aim_switch = false;
         // item.yaw 的底盘 yaw 修正项：
         //   SINGLE    ：imu_euler_yaw − yaw_pos（原式）；
-        //   BIG_SMALL ：严格反解的 chassis 欧拉 yaw（与树的底盘欧拉角同一约定）
+        //   双 yaw    ：严格反解的 chassis 欧拉 yaw（与树的底盘欧拉角同一约定）
         double chassis_yaw_correction = 0.0;
-        // 仅 BIG_SMALL：MPC 预测的大 yaw 世界方位角序列（长度 N、步长 dt_control），空 = 不可用
+        // 双 yaw 构型：MPC 预测的大 yaw 世界方位角序列（BIG_SMALL；长度 N、步长 dt_control），
+        // 空 = 不可用
         std::vector<double> pred_big_azimuth_seq;
+        // ROLL_GIMBAL：MPC 预测的大 yaw 关节角序列（行 i 对应 (i+1)·dt_control），空 = 不可用
+        std::vector<double> pred_big_joint_seq;
     };
     // 弹速由调用方传入（main 电控遥测最新值），不从状态包读取
     InputSnapshot snapshotFromSingle(const tcs::RobotController::State& st,
                                      double bullet_velocity) const;
     InputSnapshot snapshotFromBigSmall(const bsy::RobotState& st,
                                        double bullet_velocity) const;
+    InputSnapshot snapshotFromRollGimbal(const rgr::RobotState& st,
+                                         double bullet_velocity) const;
     Result predictImpl(const InputSnapshot& in, const Predictor& predictor,
                        const std::chrono::steady_clock::time_point& timestamp);
 
-    // 逐返回点的大 yaw 关节角序列（仅 BIG_SMALL；长度 = 总返回点数）：
-    // 优先用 MPC 预测大 yaw 世界方位角序列（线性插值 + 末值保持）− 当帧底盘 yaw；
+    // 逐返回点的大 yaw 关节角序列（仅双 yaw；长度 = 总返回点数）：
+    //   BIG_SMALL  ：MPC 预测大 yaw 世界方位角序列（线性插值 + 末值保持）− 当帧底盘 yaw；
+    //   ROLL_GIMBAL：pred_big_joint_seq（行 i 对应 (i+1)·dt_control，线性插值 + 末值保持）；
     // 不可用时用 last_yaw_big_seq_（上一轮解算所用值，按索引夹取）；再没有用当帧 θ_big。
     std::vector<float> buildYawBigSequence(const InputSnapshot& in, int total_points) const;
 
-    // 任意时刻的大 yaw 关节角（仅 BIG_SMALL 有意义）：时间轴与返回点索引一致
+    // 任意时刻的大 yaw 关节角（仅双 yaw 有意义）：时间轴与返回点索引一致
     // （第 i 个返回点的索引时刻 = (i+1)·dt_control），即 buildYawBigSequence 的
     // 逐点取值的连续版本（线性插值 + 末值保持 + 同样的两级退路）。fast_target 的
     // 新解算时刻不在索引网格上，用本函数取该时刻的大 yaw 关节角。
+    // ROLL_GIMBAL 的 pred_big_joint_seq 行 0 对应 dt_control，插值下标 = t/dt_control − 1。
     float yawBigAtTime(const InputSnapshot& in, double t) const;
 
     // 中心瞄准夹角（需求1，rad，(-π, π]）：方向向量 = 中心位置 − 瞄准点位置，

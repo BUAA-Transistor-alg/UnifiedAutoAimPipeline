@@ -76,6 +76,18 @@ add_subdirectory(sub_module/TorqueControllerForBigSmallYaw_v2
                  ${CMAKE_BINARY_DIR}/torque_controller_bigsmallyaw
                  EXCLUDE_FROM_ALL)
 
+# ── TorqueControllerForRollGimbal 子模组（大/小 yaw + 锁定 roll）：与上面两个控制器共存 ──
+# 命名：C++ 命名空间 tcrg（其下 control / device / gimbal_dynamics），CMake 目标
+# gimbal_control / device_ipc_c / gimbal_dynamics_c（共享库 libgimbal_control.so 等）。
+# 该子模组 CMakeLists 按顶层工程编写（自行 project()、自行决定产物位置），这里以
+# EXCLUDE_FROM_ALL 引入并关闭其测试/基准可执行程序：只构建 unified_auto_aim 依赖的
+# gimbal_control 及其共享库依赖；需要子模组自带的测试/示例时在子模组目录下单独构建。
+set(GIMBAL_DYNAMICS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GIMBAL_DYNAMICS_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+add_subdirectory(sub_module/TorqueControllerForRollGimbal
+                 ${CMAKE_BINARY_DIR}/torque_controller_rollgimbal
+                 EXCLUDE_FROM_ALL)
+
 # ── 公共源文件（通用类：基础设施 / 输入模式 / tf 树 / 弹道 / 输出模式）──
 set(COMMON_SOURCES
     src/common/PathResolver.cpp
@@ -108,6 +120,9 @@ set(COMMON_SOURCES
     src/common/BigSmallYaw/BigSmallYawTrajectoryPlanner.cpp
     src/common/BigSmallYaw/BigSmallYawSplitter.cpp
     src/common/BigSmallYaw/GimbalOutputForBigSmallYaw.cpp
+    # roll 锁定构型（TorqueControllerForRollGimbal 子模组）适配器与云台输出模式
+    src/common/RollGimbal/RobotStateForRollGimbal.cpp
+    src/common/RollGimbal/GimbalOutputForRollGimbal.cpp
     src/common/Ballistic/BallisticSolver.cpp
     src/common/Ballistic/GimbalSolver.cpp
     src/common/Ballistic/PredictedBallisticSolver.cpp
@@ -164,6 +179,7 @@ target_link_libraries(unified_auto_aim PRIVATE
     openvino::runtime
     tcs::robot_comm_c     # TorqueController 子模组（tcs::RobotController 一体化封装，单 yaw 构型）
     tcbs                  # TorqueControllerForBigSmallYaw_v2 子模组（大小 yaw 构型，见 common/BigSmallYaw/）
+    gimbal_control        # TorqueControllerForRollGimbal 子模组（roll 锁定三轴构型，见 common/RollGimbal/）
     ${UDEV_LIBRARY}
     Threads::Threads
     ${MVCAMERA_LIB}
@@ -195,6 +211,44 @@ target_link_libraries(diagnostic_log_test PRIVATE Threads::Threads ${YAMLCPP_LIB
 # 使用实际单 yaw 后台循环检查控制周期及参考关联，不连接通信设备。
 add_executable(control_stamp_test EXCLUDE_FROM_ALL test/control_stamp_test.cpp)
 target_link_libraries(control_stamp_test PRIVATE tcs::robot_comm_c Threads::Threads)
+
+# ── ROLL_GIMBAL 构型离线测试（EXCLUDE_FROM_ALL；geometry/output 用例需要
+#    config/selector.yaml 指向 Sentry2 等 roll_gimbal 机器配置）──
+add_executable(roll_gimbal_kinematics_test EXCLUDE_FROM_ALL
+    test/roll_gimbal_kinematics_test.cpp)
+target_include_directories(roll_gimbal_kinematics_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+add_executable(roll_gimbal_state_test EXCLUDE_FROM_ALL
+    test/roll_gimbal_state_test.cpp
+    src/common/RobotConfig.cpp
+    src/common/PathResolver.cpp
+    src/common/RollGimbal/RobotStateForRollGimbal.cpp)
+target_include_directories(roll_gimbal_state_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+target_link_libraries(roll_gimbal_state_test PRIVATE
+    gimbal_control tcs::robot_comm_c ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS} Threads::Threads)
+add_executable(roll_gimbal_geometry_test EXCLUDE_FROM_ALL
+    test/roll_gimbal_geometry_test.cpp
+    ${COMMON_SOURCES} ${ARMOR_SOURCES} ${POWER_RUNE_SOURCES})
+target_include_directories(roll_gimbal_geometry_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+target_link_libraries(roll_gimbal_geometry_test PRIVATE
+    ${OpenCV_LIBS} openvino::runtime tcs::robot_comm_c tcbs gimbal_control
+    ${UDEV_LIBRARY} Threads::Threads ${MVCAMERA_LIB} Eigen3::Eigen
+    ${CERES_LIBRARIES} ${YAMLCPP_LIBRARIES} ${FFMPEG_LIBRARIES} ${CMAKE_DL_LIBS})
+if(DW_LIBRARY)
+    target_link_libraries(roll_gimbal_geometry_test PRIVATE ${DW_LIBRARY})
+    target_compile_definitions(roll_gimbal_geometry_test PRIVATE BACKWARD_HAS_DW=1)
+endif()
+add_executable(roll_gimbal_output_test EXCLUDE_FROM_ALL
+    test/roll_gimbal_output_test.cpp
+    ${COMMON_SOURCES} ${ARMOR_SOURCES} ${POWER_RUNE_SOURCES})
+target_include_directories(roll_gimbal_output_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+target_link_libraries(roll_gimbal_output_test PRIVATE
+    ${OpenCV_LIBS} openvino::runtime tcs::robot_comm_c tcbs gimbal_control
+    ${UDEV_LIBRARY} Threads::Threads ${MVCAMERA_LIB} Eigen3::Eigen
+    ${CERES_LIBRARIES} ${YAMLCPP_LIBRARIES} ${FFMPEG_LIBRARIES} ${CMAKE_DL_LIBS})
+if(DW_LIBRARY)
+    target_link_libraries(roll_gimbal_output_test PRIVATE ${DW_LIBRARY})
+    target_compile_definitions(roll_gimbal_output_test PRIVATE BACKWARD_HAS_DW=1)
+endif()
 
 # ── 推理进程（共享内存 + 信号量通信；各进程只编译一个模型，见 InferShm.h）──
 # 启动方式（先于主程序）：

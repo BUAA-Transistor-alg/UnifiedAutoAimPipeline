@@ -23,11 +23,14 @@
 //    指定，运行时也可通过 API（switchPipeline / toggleOutput）或热键 '1'/'2'、'v'/'g' 切换；
 //  - 控制器仅在需要时构造（相机输入或云台输出），具体是哪一个由 config
 //    common.big_small_yaw.mode 决定（初始化时定型、运行中不可切换）：
-//      single    → tcs::RobotController（旧单 yaw）
-//      big_small → bsy::RobotControllerAdapter（tcbs::RobotController + 大小 yaw 拆分器，
-//                  适配器见 include/common/BigSmallYaw/）
-//    两种构型的输入信息、变换树、瞄准解算与云台输出模式各不相同，互不混用
-//    （信息包按构型分两包，未使用的一包整体为 NaN，取错即报错）；
+//      single      → tcs::RobotController（旧单 yaw）
+//      big_small   → bsy::RobotControllerAdapter（tcbs::RobotController + 大小 yaw 拆分器，
+//                    适配器见 include/common/BigSmallYaw/）
+//      roll_gimbal → rgr::RobotControllerAdapter（tcrg::control::RobotController + 大小 yaw
+//                    拆分器，适配器见 include/common/RollGimbal/）
+//    各构型的输入信息、变换树、瞄准解算与云台输出模式各不相同，互不混用
+//    （信息包按构型分两包，未使用的一包整体为 NaN，取错即报错；两个双 yaw 构型共用
+//    big_small 包）；
 //  - 电控遥测：main 维护一个 McuTelemetry（弹速 / 颜色），由专门的遥测线程周期从
 //    控制器读取并写入；**弹道解算**从这里取最新值（不要求与帧严格时序对齐），不再从
 //    状态包读弹速；**可视化覆盖层仍直接读控制器状态**显示原始值（诊断用）。
@@ -48,6 +51,8 @@
 #include "common/Output/GimbalOutput.h"
 #include "common/BigSmallYaw/GimbalOutputForBigSmallYaw.h"
 #include "common/BigSmallYaw/RobotStateForBigSmallYaw.h"
+#include "common/RollGimbal/GimbalOutputForRollGimbal.h"
+#include "common/RollGimbal/RobotStateForRollGimbal.h"
 #include "common/TransformTree/RobotTfTree.h"
 #include "common/Ballistic/SequencePredictor.h"
 #include "common/SelfMotionState.h"
@@ -232,6 +237,31 @@ static std::string fpsText(double fps) {
     return oss.str();
 }
 
+// 子模组状态枚举的可读文本（roll_gimbal 覆盖层使用）
+static const char* mpcStateText(tcrg::control::MpcState s) {
+    using tcrg::control::MpcState;
+    switch (s) {
+        case MpcState::Idle: return "Idle";
+        case MpcState::Starting: return "Starting";
+        case MpcState::Active: return "Active";
+        case MpcState::Releasing: return "Releasing";
+        case MpcState::ReadOnly: return "ReadOnly";
+        case MpcState::Stopped: return "Stopped";
+        case MpcState::Failed: return "Failed";
+    }
+    return "Unknown";
+}
+static const char* handoverText(tcrg::control::Handover h) {
+    using tcrg::control::Handover;
+    switch (h) {
+        case Handover::NotAcquired: return "NotAcquired";
+        case Handover::InControl: return "InControl";
+        case Handover::Confirmed: return "Confirmed";
+        case Handover::Unconfirmed: return "Unconfirmed";
+    }
+    return "Unknown";
+}
+
 static void drawOverlay(cv::Mat& img,
                         const std::string& pipeline_name,
                         const std::string& output_names,
@@ -240,9 +270,11 @@ static void drawOverlay(cv::Mat& img,
                         double gimbal_fps,
                         double visualize_fps,
                         tcs::RobotController* rc,
-                        const bsy::RobotState* bsy_state,   // 新构型（大小 yaw）状态；单 yaw 构型为 nullptr
+                        const bsy::RobotState* bsy_state,   // 新构型（大小 yaw）状态；其他构型为 nullptr
+                        const rgr::RobotState* rgr_state,   // roll_gimbal 构型状态；其他构型为 nullptr
                         const RobotTfTree* tf_tree,         // 当帧变换树（节点世界欧拉角栏）；无则 nullptr
                         const OutputContext::BigSmallSent* bsy_sent,   // 本帧下发给子模组的内容；无则 nullptr
+                        const OutputContext::RollGimbalSent* rgr_sent, // roll_gimbal 本帧下发内容；无则 nullptr
                         const std::chrono::steady_clock::time_point& frame_ts,
                         const PipelineResult::QueueSizes& queue_sizes,
                         double extra_delay_s, const CommonVisualizationOptions& options) {
@@ -251,8 +283,10 @@ static void drawOverlay(cv::Mat& img,
     // 第 4 块串口信息区同样使用该状态（此处统一获取一次，避免重复加锁）
     const tcs::RobotController::State st =
         (rc != nullptr) ? rc->getState() : tcs::RobotController::State{};
-    // 新构型（大小 yaw）下 MPC 后台循环帧率取自适配器状态包的 MPC 分组
-    const double mpc_loop_fps = bsy_state ? bsy_state->mpc.loop_fps : st.mpc.loop_fps;
+    // MPC 后台/解算帧率：roll_gimbal 取子模组快照 frequency_hz；大小 yaw 取适配器 MPC 分组
+    const double mpc_loop_fps = rgr_state ? rgr_state->raw.mpc.frequency_hz
+                              : bsy_state ? bsy_state->mpc.loop_fps
+                                          : st.mpc.loop_fps;
 
     // 1. 热键提醒（顶部）
     if (options.status) cv::putText(img, "Keys: 1/2 pipeline | v visualize | g gimbal | n none | q quit",
@@ -475,11 +509,157 @@ static void drawOverlay(cv::Mat& img,
         if (tf_tree != nullptr && tf_tree->isLocked()) {
             static const char* const kTfNodes[] = {
                 RobotTfTree::ROOT,     RobotTfTree::WORLD,    RobotTfTree::CHASSIS,
-                RobotTfTree::YAW,      RobotTfTree::YAW_BIG,  RobotTfTree::YAW_SMALL,
-                RobotTfTree::PITCH,    RobotTfTree::HEAD,     RobotTfTree::IMU,
-                RobotTfTree::CAMERA,   RobotTfTree::MUZZLE};
+                RobotTfTree::YAW,      RobotTfTree::YAW_BIG,  RobotTfTree::ROLL,
+                RobotTfTree::YAW_SMALL, RobotTfTree::PITCH,   RobotTfTree::HEAD,
+                RobotTfTree::IMU,      RobotTfTree::CAMERA,   RobotTfTree::MUZZLE};
             for (const char* name : kTfNodes) {
                 if (tf_tree->manager().getNode(name) == nullptr) continue;   // 非本构型节点
+                const cv::Vec3f e = tf_tree->transformEuler(
+                    name, RobotTfTree::WORLD, cv::Vec3f(0.0f, 0.0f, 0.0f));
+                oss.str(""); oss << std::fixed << std::setprecision(4)
+                                 << name << ": yaw=" << e[0]
+                                 << " pitch=" << e[1]
+                                 << " roll=" << e[2];
+                put(oss.str());
+            }
+        } else {
+            put("(tf not synced)");
+        }
+        return;
+    }
+    if (rgr_state != nullptr) {
+        // ── roll_gimbal 构型：子模组原始分组（MCU/IMU）+ 标定后姿态/关节 + MPC 快照 +
+        //    本帧实际下发 + 变换树全部节点世界欧拉角 ──
+        const rgr::RobotState& rs = *rgr_state;
+        const auto& mcu = rs.raw.mcu;
+        const auto& imu = rs.raw.imu;
+        const auto& mpc = rs.raw.mpc;
+        if (!rs.valid && !mpc.solution) {
+            put("RollGimbal: N/A (controller not constructed / no data)");
+        }
+
+        put("--- MCU (raw: big/roll/small/pitch) ---");
+        if (mcu.valid) {
+            oss.str(""); oss << std::fixed << std::setprecision(4);
+            oss << "angle: " << mcu.angle[0] << " " << mcu.angle[1] << " "
+                << mcu.angle[2] << " " << mcu.angle[3];
+            put(oss.str());
+            oss.str(""); oss << "vel: " << mcu.velocity[0] << " " << mcu.velocity[1] << " "
+                             << mcu.velocity[2] << " " << mcu.velocity[3];
+            put(oss.str());
+            oss.str(""); oss << "torque: " << mcu.torque[0] << " " << mcu.torque[1] << " "
+                             << mcu.torque[2] << " " << mcu.torque[3];
+            put(oss.str());
+            oss.str(""); oss << "temp: " << mcu.temperature[0] << " " << mcu.temperature[1]
+                             << " " << mcu.temperature[2] << " " << mcu.temperature[3];
+            put(oss.str());
+            oss.str(""); oss << "mark: " << (int)mcu.mark
+                             << "  color: " << (int)mcu.color
+                             << "  aim_sw: " << (int)mcu.tracking_switch
+                             << "  ctrl: " << (int)mcu.gimbal_controllable
+                             << "  roll_mode: " << (mcu.roll_torque_mode ? "torque" : "other")
+                             << "  roll_cmd: " << mcu.roll_command;
+            put(oss.str());
+            oss.str(""); oss << "focus_distance: " << mcu.focus_distance
+                             << "  chassis_imu_yaw: " << mcu.chassis_imu_yaw;
+            put(oss.str());
+        } else {
+            put("(no data)");
+        }
+
+        put("--- IMU (calibrated, ZXY) ---");
+        if (imu.valid) {
+            oss.str(""); oss << std::fixed << std::setprecision(4);
+            oss << "euler: " << rs.imu_euler_yaw << " " << rs.imu_euler_pitch << " "
+                << rs.imu_euler_roll << "  (raw roll " << imu.euler_roll << ")";
+            put(oss.str());
+            oss.str(""); oss << "gyro: " << imu.gx << " " << imu.gy << " " << imu.gz;
+            put(oss.str());
+            oss.str(""); oss << "acc: " << imu.ax << " " << imu.ay << " " << imu.az
+                             << "  dt: " << imu.dt_one_tenth_ms;
+            put(oss.str());
+        } else {
+            put("(no data)");
+        }
+
+        put("--- STATE (calibrated) ---");
+        {
+            oss.str(""); oss << std::fixed << std::setprecision(4);
+            oss << "chassis: " << rs.info_chassis_yaw << " " << rs.info_chassis_pitch << " "
+                << rs.info_chassis_roll;
+            put(oss.str());
+            oss.str(""); oss << "joints: big " << rs.yaw_big_joint
+                             << "  small " << rs.yaw_small_joint
+                             << "  pitch " << rs.pitch_joint
+                             << "  roll " << rs.roll_joint;
+            put(oss.str());
+            oss.str(""); oss << "psi: big " << rs.yaw_big_azimuth
+                             << "  small " << rs.yaw_small_azimuth;
+            put(oss.str());
+        }
+
+        put("--- MPC (tcrg) ---");
+        {
+            oss.str(""); oss << "state: " << mpcStateText(mpc.state)
+                             << "  handover: " << handoverText(mpc.handover)
+                             << "  sim: " << (mpc.simulated ? 1 : 0)
+                             << "  freq: " << std::fixed << std::setprecision(1)
+                             << mpc.frequency_hz << " Hz";
+            put(oss.str());
+            if (mpc.solution) {
+                const auto& sol = *mpc.solution;
+                oss.str(""); oss << "frame/seq/offset: " << sol.frame_id << "/"
+                                 << sol.sequence_id << "/" << sol.offset_ticks
+                                 << "  limit: " << sol.limit_flags
+                                 << "  seen: " << mpc.limits_seen;
+                put(oss.str());
+                oss.str(""); oss << std::fixed << std::setprecision(4);
+                oss << "sol angle: " << sol.angle[0] << " " << sol.angle[1] << " "
+                    << sol.angle[2];
+                put(oss.str());
+                oss.str(""); oss << "sol vel: " << sol.velocity[0] << " " << sol.velocity[1]
+                                 << " " << sol.velocity[2];
+                put(oss.str());
+                oss.str(""); oss << "sol torque: " << sol.torque[0] << " " << sol.torque[1]
+                                 << " " << sol.torque[2];
+                put(oss.str());
+                oss.str(""); oss << "target front: " << sol.target_window[0][0] << " "
+                                 << sol.target_window[0][1] << " " << sol.target_window[0][2]
+                                 << "  pred front: " << sol.predicted_angle[0][0] << " "
+                                 << sol.predicted_angle[0][1] << " "
+                                 << sol.predicted_angle[0][2];
+                put(oss.str());
+            } else {
+                put("(no solution yet)");
+            }
+            if (!mpc.message.empty()) put("message: " + mpc.message);
+        }
+
+        put("--- SENT to tcrg [rad] ---");
+        if (rgr_sent != nullptr && rgr_sent->valid) {
+            oss.str(""); oss << "kind: " << rgr_sent->kind
+                             << "  fire(shutter): " << (rgr_sent->fire_front ? 1 : 0)
+                             << "  n(big/small/pitch): " << rgr_sent->big_len << "/"
+                             << rgr_sent->small_len << "/" << rgr_sent->pitch_len;
+            put(oss.str());
+            oss.str(""); oss << std::fixed << std::setprecision(4)
+                             << "big*: " << rgr_sent->big_yaw_front
+                             << "  small*: " << rgr_sent->small_yaw_front
+                             << "  pitch*: " << rgr_sent->pitch_front;
+            put(oss.str());
+        } else {
+            put("(no gimbal output this frame)");
+        }
+
+        put("--- TF world euler [rad] ---");
+        if (tf_tree != nullptr && tf_tree->isLocked()) {
+            static const char* const kTfNodes[] = {
+                RobotTfTree::ROOT,     RobotTfTree::WORLD,    RobotTfTree::CHASSIS,
+                RobotTfTree::YAW,      RobotTfTree::YAW_BIG,  RobotTfTree::ROLL,
+                RobotTfTree::YAW_SMALL, RobotTfTree::PITCH,   RobotTfTree::HEAD,
+                RobotTfTree::IMU,      RobotTfTree::CAMERA,   RobotTfTree::MUZZLE};
+            for (const char* name : kTfNodes) {
+                if (tf_tree->manager().getNode(name) == nullptr) continue;
                 const cv::Vec3f e = tf_tree->transformEuler(
                     name, RobotTfTree::WORLD, cv::Vec3f(0.0f, 0.0f, 0.0f));
                 oss.str(""); oss << std::fixed << std::setprecision(4)
@@ -678,13 +858,30 @@ int main(int argc, char** argv) {
     // 两者互斥构造：同一时刻只存在当前构型的控制器实例。
     const YawMode yaw_mode = cfg.common.bigSmallYaw.mode;
     std::cout << "[main] Yaw mode: "
-              << (yaw_mode == YawMode::SINGLE ? "single (tcs::RobotController)"
-                                              : "big_small (tcbs::RobotController + 大小 yaw 拆分器)")
+              << (yaw_mode == YawMode::SINGLE
+                      ? "single (tcs::RobotController)"
+                      : (yaw_mode == YawMode::BIG_SMALL
+                             ? "big_small (tcbs::RobotController + 大小 yaw 拆分器)"
+                             : "roll_gimbal (tcrg::control::RobotController + 大小 yaw 拆分器)"))
               << std::endl;
+    // roll_gimbal 子模组不提供弹速遥测（mcu focus_distance 不是弹速）：配置不允许用实时值覆盖
+    if (yaw_mode == YawMode::ROLL_GIMBAL && cfg.mcuTelemetry.bulletVelocity.update) {
+        throw std::runtime_error(
+            "roll_gimbal 构型的子模组不提供弹速遥测，mcu_telemetry.bullet_velocity.update 必须为 false");
+    }
     std::unique_ptr<tcs::RobotController> robot_controller;
     std::unique_ptr<bsy::RobotControllerAdapter> bsy_adapter;
+    std::unique_ptr<rgr::RobotControllerAdapter> rgr_adapter;
     auto ensureRobotController = [&]() {
         std::lock_guard<std::mutex> lock(rc_mtx);
+        if (yaw_mode == YawMode::ROLL_GIMBAL) {
+            if (rgr_adapter) return;
+            rgr_adapter = std::make_unique<rgr::RobotControllerAdapter>();
+            std::cout << "[main] tcrg::control::RobotController constructed via adapter "
+                         "(start() requests device control; stop() returns it on exit)."
+                      << std::endl;
+            return;
+        }
         if (yaw_mode == YawMode::BIG_SMALL) {
             if (bsy_adapter) return;
             bsy_adapter = std::make_unique<bsy::RobotControllerAdapter>();
@@ -720,11 +917,16 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(rc_mtx);
         return robot_controller.get();
     };
-    // 线程安全读取新构型控制器状态快照（单 yaw 构型返回 valid = false 的空包）
+    // 线程安全读取新构型控制器状态快照（其他构型返回 valid = false 的空包）
     auto bsyStateSnapshot = [&]() -> bsy::RobotState {
         std::lock_guard<std::mutex> lock(rc_mtx);
         if (!bsy_adapter) return bsy::RobotState{};
         return bsy_adapter->state();
+    };
+    auto rgrStateSnapshot = [&]() -> rgr::RobotState {
+        std::lock_guard<std::mutex> lock(rc_mtx);
+        if (!rgr_adapter) return rgr::RobotState{};
+        return rgr_adapter->state();
     };
     // ── 电控遥测（弹速 / 颜色）最新值 ──
     // 由下方“电控遥测线程”周期从控制器读取并写入；**弹道解算**从这里 load() 取弹速，
@@ -752,7 +954,12 @@ int main(int argc, char** argv) {
                 std::cerr << "Camera start failed!" << std::endl;
                 return -1;
             }
-            if (yaw_mode == YawMode::BIG_SMALL) {
+            if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                // roll_gimbal 构型：适配器提供取样函数（复用 big_small 包；控制器由
+                // ensureRobotController 保证已构造）
+                input_mode = std::make_unique<CameraInputMode>(
+                    *camera, [&rgr_adapter]() { return rgr_adapter->sampleExtraInfo(); });
+            } else if (yaw_mode == YawMode::BIG_SMALL) {
                 // 新构型：由适配器提供“采样一次当前状态 → ExtraInputInfo”的取样函数
                 // （大小 yaw 包；控制器实例由 ensureRobotController 保证已构造）
                 input_mode = std::make_unique<CameraInputMode>(
@@ -881,6 +1088,7 @@ int main(int argc, char** argv) {
     struct BallisticRequest {
         tcs::RobotController::State st;      // 单 yaw 构型：弹道解算所需云台/串口状态快照
         bsy::RobotState st_bsy;              // 大小 yaw 构型：新控制器状态快照（另一包，不混用）
+        rgr::RobotState st_rgr;              // roll_gimbal 构型：新控制器状态快照
         tcs::RobotController* rc = nullptr;  // 转发给可视化线程
         std::unique_ptr<PipelineResult> result;  // 流水线结果（移动转发，含 predictor 快照）
         std::unique_ptr<OutputContext> ctx;      // 输出上下文（process_thread 产生，逐级转发）
@@ -931,9 +1139,12 @@ int main(int argc, char** argv) {
                 return std::static_pointer_cast<VisualizeOutput>(m);
         return nullptr;
     };
-    // 当前构型对应的云台输出模式（单 yaw → GIMBAL；大小 yaw → GIMBAL_BIG_SMALL）
+    // 当前构型对应的云台输出模式（单 yaw → GIMBAL；大小 yaw → GIMBAL_BIG_SMALL；
+    // roll_gimbal → GIMBAL_ROLL）
     const OutputMode gimbal_mode =
-        (yaw_mode == YawMode::BIG_SMALL) ? OutputMode::GIMBAL_BIG_SMALL : OutputMode::GIMBAL;
+        (yaw_mode == YawMode::ROLL_GIMBAL) ? OutputMode::GIMBAL_ROLL
+        : (yaw_mode == YawMode::BIG_SMALL) ? OutputMode::GIMBAL_BIG_SMALL
+                                           : OutputMode::GIMBAL;
     auto findGimbal = [&]() -> std::shared_ptr<IOutputMode> {
         std::lock_guard<std::mutex> lock(output_mtx);
         for (auto& m : output_modes)
@@ -974,7 +1185,9 @@ int main(int argc, char** argv) {
             ensureRobotController();
             // 云台线程已在启动时无条件创建（必建级联级，可视化级联在其后）
             std::shared_ptr<IOutputMode> gimbal;
-            if (yaw_mode == YawMode::BIG_SMALL) {
+            if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                gimbal = std::make_shared<rgr::GimbalOutputForRollGimbal>(*rgr_adapter);
+            } else if (yaw_mode == YawMode::BIG_SMALL) {
                 gimbal = std::make_shared<bsy::GimbalOutputForBigSmallYaw>(*bsy_adapter);
             } else {
                 gimbal = std::make_shared<GimbalOutput>(*robot_controller);
@@ -1052,11 +1265,14 @@ int main(int argc, char** argv) {
                 }
                 std::lock_guard<std::mutex> lock(output_mtx);
                 output_modes.push_back(vis);
-            } else if (m == OutputMode::GIMBAL || m == OutputMode::GIMBAL_BIG_SMALL) {
+            } else if (m == OutputMode::GIMBAL || m == OutputMode::GIMBAL_BIG_SMALL ||
+                       m == OutputMode::GIMBAL_ROLL) {
                 ensureRobotController();
                 // 云台线程已在启动时无条件创建（必建级联级，可视化级联在其后）
                 std::shared_ptr<IOutputMode> gimbal;
-                if (yaw_mode == YawMode::BIG_SMALL) {
+                if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                    gimbal = std::make_shared<rgr::GimbalOutputForRollGimbal>(*rgr_adapter);
+                } else if (yaw_mode == YawMode::BIG_SMALL) {
                     gimbal = std::make_shared<bsy::GimbalOutputForBigSmallYaw>(*bsy_adapter);
                 } else {
                     gimbal = std::make_shared<GimbalOutput>(*robot_controller);
@@ -1105,7 +1321,13 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lock(rc_mtx);
                 // 只写有效数据，无效/未初始化时保留结构体的上一次合法值；
                 // 配置 mcu_telemetry 段中 update = false 的值不写（始终保持初始值）
-                if (yaw_mode == YawMode::BIG_SMALL) {
+                if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                    // roll_gimbal：子模组只提供颜色遥测；弹速无来源（启动时已校验 update=false）
+                    if (rgr_adapter) {
+                        const rgr::RobotState s = rgr_adapter->state();
+                        if (s.valid && mt_cfg.color.update) mcu_telemetry.setColor(s.color);
+                    }
+                } else if (yaw_mode == YawMode::BIG_SMALL) {
                     if (bsy_adapter) {
                         const bsy::RobotState s = bsy_adapter->state();
                         if (s.valid) {
@@ -1248,10 +1470,13 @@ int main(int argc, char** argv) {
                 Log::instance().recordTrackingData(result);
                 tcs::RobotController::State st;      // 单 yaw 构型状态
                 bsy::RobotState st_bsy;              // 大小 yaw 构型状态
+                rgr::RobotState st_rgr;              // roll_gimbal 构型状态
                 tcs::RobotController* rc = nullptr;
                 {
                     std::lock_guard<std::mutex> lock(rc_mtx);
-                    if (yaw_mode == YawMode::BIG_SMALL) {
+                    if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                        if (rgr_adapter) st_rgr = rgr_adapter->state();
+                    } else if (yaw_mode == YawMode::BIG_SMALL) {
                         if (bsy_adapter) st_bsy = bsy_adapter->state();
                     } else {
                         rc = robot_controller.get();
@@ -1261,6 +1486,7 @@ int main(int argc, char** argv) {
                 BallisticRequest req;
                 req.st = st;
                 req.st_bsy = st_bsy;
+                req.st_rgr = st_rgr;
                 req.rc = rc;
                 req.result = std::make_unique<PipelineResult>(std::move(result));
                 req.ctx = std::make_unique<OutputContext>();  // 输出上下文：本线程创建并逐级转发，
@@ -1303,16 +1529,25 @@ int main(int argc, char** argv) {
                     // 新构型：写当帧控制器状态快照（供云台输出/可视化），并用大小 yaw
                     // 状态包版本解算（逐预测点的大 yaw 关节角取自该包里的 MPC 预测序列）
                     req.ctx->bsy_state = req.st_bsy;
+                } else if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                    // roll_gimbal：写当帧状态快照，并用 roll_gimbal 状态包版本解算
+                    // （逐预测点的大 yaw 关节角取自子模组 predicted_angle 的大 yaw 分量）
+                    req.ctx->rgr_state = req.st_rgr;
                 }
                 // 弹速取 main 维护的电控遥测最新值（不再由 SequencePredictor 从状态包读取；
                 // 该值恒为合法值，见 common/McuTelemetry.h）
                 const McuTelemetry::Snapshot mcu = mcu_telemetry.load();
                 if (req.result->predictor_valid) {
-                    req.ctx->predict_result = (yaw_mode == YawMode::BIG_SMALL)
-                        ? sequence_predictor.predict(req.st_bsy, req.result->predictor, timestamp,
-                                                     mcu.bullet_velocity)
-                        : sequence_predictor.predict(req.st, req.result->predictor, timestamp,
-                                                     mcu.bullet_velocity);
+                    if (yaw_mode == YawMode::ROLL_GIMBAL) {
+                        req.ctx->predict_result = sequence_predictor.predict(
+                            req.st_rgr, req.result->predictor, timestamp, mcu.bullet_velocity);
+                    } else if (yaw_mode == YawMode::BIG_SMALL) {
+                        req.ctx->predict_result = sequence_predictor.predict(
+                            req.st_bsy, req.result->predictor, timestamp, mcu.bullet_velocity);
+                    } else {
+                        req.ctx->predict_result = sequence_predictor.predict(
+                            req.st, req.result->predictor, timestamp, mcu.bullet_velocity);
+                    }
                 } else {
                     sequence_predictor.invalidate();
                 }
@@ -1437,9 +1672,11 @@ int main(int argc, char** argv) {
                 (vis_active ? last_display : last_raw_frame).copyTo(to_show);
                 if (!to_show.empty()) {
                     if (vis_active) {
-                        // 新构型：窗口帧率行/串口信息块显示大小 yaw 状态（单 yaw 构型传 nullptr）
+                        // 构型状态：窗口帧率行/串口信息块按当前构型显示（单 yaw 传 nullptr）
                         bsy::RobotState bsy_st = (yaw_mode == YawMode::BIG_SMALL)
                                                      ? bsyStateSnapshot() : bsy::RobotState{};
+                        rgr::RobotState rgr_st = (yaw_mode == YawMode::ROLL_GIMBAL)
+                                                     ? rgrStateSnapshot() : rgr::RobotState{};
                         drawOverlay(to_show, active_pipeline->name(), outputNames(),
                                     pipeline_fps.load(std::memory_order_relaxed),
                                     ballistic_fps.load(std::memory_order_relaxed),
@@ -1447,8 +1684,10 @@ int main(int argc, char** argv) {
                                     visualize_stage.fps.load(std::memory_order_relaxed),
                                     robotControllerPtr(),
                                     (yaw_mode == YawMode::BIG_SMALL) ? &bsy_st : nullptr,
+                                    (yaw_mode == YawMode::ROLL_GIMBAL) ? &rgr_st : nullptr,
                                     vis ? &vis->tree() : nullptr,
                                     cached.ctx ? &cached.ctx->bsy_sent : nullptr,
+                                    cached.ctx ? &cached.ctx->rgr_sent : nullptr,
                                     shared_frame_timestamp.load(std::memory_order_acquire),
                                     last_qs, backlog_delay.extraDelaySeconds(), controls.common);
                     }
@@ -1528,6 +1767,8 @@ int main(int argc, char** argv) {
         Log::instance().recordMcuData(*rc, true);
         Log::instance().recordImuData(*rc, true);
     }
+    // roll_gimbal 控制器：闭环回到接管姿态并确认静止后交还设备（幂等；仿真模式只停止线程）
+    if (rgr_adapter) rgr_adapter->stop();
 
     std::cout << "\nExiting." << std::endl;
     if (recorder) {

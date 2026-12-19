@@ -473,27 +473,160 @@ void parseBigSmallYawBranch(const YAML::Node& node,
         throw std::runtime_error("RobotConfig: '" + SP + ".planner_substeps' 必须 >= 1");
 }
 
-// 解析 common.big_small_yaw：构型开关 + 两支。
-// ⚠ 约定：**只需填写当前 mode 那一支**；另一支可以整段省略，若写了则同样严格校验
+// ── 解析 roll_gimbal 支：tf（3D 关节偏移 + roll 锁定角）+ tcrg::control::RobotController
+//    构造与目标限位 + joints（小 yaw 行程 / 回中）+ splitter（大小 yaw 拆分器）──
+void parseRollGimbalBranch(const YAML::Node& node,
+                           RobotConfig::BigSmallYawParams::RollGimbalBranch& out) {
+    const std::string S = "common.big_small_yaw.roll_gimbal";
+    if (!node || !node.IsMap()) throw std::runtime_error("RobotConfig: 缺少 '" + S + "' 配置段");
+
+    // ── tf：关节几何（与动力学模型一致的机械偏移）──
+    const YAML::Node& tf = node["tf"];
+    if (!tf || !tf.IsMap()) throw std::runtime_error("RobotConfig: 缺少 '" + S + ".tf' 配置段");
+    const std::string T = S + ".tf";
+    auto& t = out.tf;
+    t.bigYawOffsetX = requireScalar<float>(tf, "big_yaw_joint_offset_x", T);
+    t.bigYawOffsetY = requireScalar<float>(tf, "big_yaw_joint_offset_y", T);
+    t.bigYawOffsetZ = requireScalar<float>(tf, "big_yaw_joint_offset_z", T);
+    t.rollOffsetX   = requireScalar<float>(tf, "roll_joint_offset_x", T);
+    t.rollOffsetY   = requireScalar<float>(tf, "roll_joint_offset_y", T);
+    t.rollOffsetZ   = requireScalar<float>(tf, "roll_joint_offset_z", T);
+    t.rollLockedAngle = requireScalar<double>(tf, "roll_locked_angle", T);
+    t.smallYawOffsetX = requireScalar<float>(tf, "small_yaw_joint_offset_x", T);
+    t.smallYawOffsetY = requireScalar<float>(tf, "small_yaw_joint_offset_y", T);
+    t.smallYawOffsetZ = requireScalar<float>(tf, "small_yaw_joint_offset_z", T);
+    t.pitchOffsetX  = requireScalar<float>(tf, "pitch_joint_offset_x", T);
+    t.pitchOffsetY  = requireScalar<float>(tf, "pitch_joint_offset_y", T);
+    t.pitchOffsetZ  = requireScalar<float>(tf, "pitch_joint_offset_z", T);
+    t.imuOffsetX    = requireScalar<float>(tf, "imu_offset_x", T);
+    t.imuOffsetY    = requireScalar<float>(tf, "imu_offset_y", T);
+    t.imuOffsetZ    = requireScalar<float>(tf, "imu_offset_z", T);
+    t.cameraOffsetX = requireScalar<float>(tf, "camera_offset_x", T);
+    t.cameraOffsetY = requireScalar<float>(tf, "camera_offset_y", T);
+    t.cameraOffsetZ = requireScalar<float>(tf, "camera_offset_z", T);
+    t.muzzleOffsetX = requireScalar<float>(tf, "muzzle_offset_x", T);
+    t.muzzleOffsetY = requireScalar<float>(tf, "muzzle_offset_y", T);
+    t.muzzleOffsetZ = requireScalar<float>(tf, "muzzle_offset_z", T);
+    const float tfValues[] = {
+        t.bigYawOffsetX, t.bigYawOffsetY, t.bigYawOffsetZ,
+        t.rollOffsetX, t.rollOffsetY, t.rollOffsetZ,
+        t.smallYawOffsetX, t.smallYawOffsetY, t.smallYawOffsetZ,
+        t.pitchOffsetX, t.pitchOffsetY, t.pitchOffsetZ,
+        t.imuOffsetX, t.imuOffsetY, t.imuOffsetZ,
+        t.cameraOffsetX, t.cameraOffsetY, t.cameraOffsetZ,
+        t.muzzleOffsetX, t.muzzleOffsetY, t.muzzleOffsetZ};
+    for (float v : tfValues) {
+        if (!std::isfinite(v)) {
+            throw std::runtime_error("RobotConfig: '" + T + "' 的所有 tf 参数必须为有限值");
+        }
+    }
+    if (!std::isfinite(t.rollLockedAngle)) {
+        throw std::runtime_error("RobotConfig: '" + T + ".roll_locked_angle' 必须为有限值");
+    }
+    if (!(t.rollLockedAngle > -1.5707963267948966 && t.rollLockedAngle < 1.5707963267948966)) {
+        throw std::runtime_error("RobotConfig: '" + T + ".roll_locked_angle' 必须落在 (-π/2, π/2)");
+    }
+
+    // ── robot_controller：设备名 + 目标序列间隔 + 目标限位 ──
+    const YAML::Node& rc = node["robot_controller"];
+    if (!rc || !rc.IsMap())
+        throw std::runtime_error("RobotConfig: 缺少 '" + S + ".robot_controller' 配置段");
+    const std::string R = S + ".robot_controller";
+    auto& k = out.robotController;
+    k.deviceName = requireScalar<std::string>(rc, "device_name", R);
+    if (k.deviceName.size() < 2 || k.deviceName.front() != '/' ||
+        k.deviceName.find('/', 1) != std::string::npos) {
+        throw std::runtime_error("RobotConfig: '" + R + ".device_name' 必须是绝对共享内存名"
+                                 "（如 /bcl_serial_comm）");
+    }
+    k.dtControl = requireScalar<double>(rc, "dt_control", R);
+    // 子模组的目标序列点间隔固定为 10 ms（200 Hz 控制线程每拍前进 5 ms）；
+    // 流水线预测序列间隔 dt_control 必须与之一致。
+    if (!(std::abs(k.dtControl - 0.01) < 1e-9)) {
+        throw std::runtime_error("RobotConfig: '" + R + ".dt_control' 必须为 0.01"
+                                 "（子模组目标序列点间隔固定 10 ms）");
+    }
+    const YAML::Node& tl = rc["target_limits"];
+    if (!tl || !tl.IsMap())
+        throw std::runtime_error("RobotConfig: 缺少 '" + R + ".target_limits' 配置段");
+    const std::string L = R + ".target_limits";
+    auto& lim = k.targetLimits;
+    // 大 yaw 不设旋转角限位（不读取 big_yaw_min / big_yaw_max）
+    lim.smallYawMin = requireScalar<double>(tl, "small_yaw_min", L);
+    lim.smallYawMax = requireScalar<double>(tl, "small_yaw_max", L);
+    lim.pitchMin    = requireScalar<double>(tl, "pitch_min", L);
+    lim.pitchMax    = requireScalar<double>(tl, "pitch_max", L);
+    const double limValues[] = {lim.smallYawMin, lim.smallYawMax, lim.pitchMin, lim.pitchMax};
+    for (double v : limValues) {
+        if (!std::isfinite(v)) {
+            throw std::runtime_error("RobotConfig: '" + L + "' 的所有限位必须为有限值");
+        }
+    }
+    if (!(lim.smallYawMin < lim.smallYawMax) || !(lim.pitchMin < lim.pitchMax)) {
+        throw std::runtime_error("RobotConfig: '" + L + "' 的每个轴必须满足 min < max");
+    }
+
+    // ── joints（小 yaw 行程与回中；只由拆分器使用，必须是目标限位的子集）──
+    const YAML::Node& jn = node["joints"];
+    if (!jn || !jn.IsMap()) throw std::runtime_error("RobotConfig: 缺少 '" + S + ".joints' 配置段");
+    const std::string J = S + ".joints";
+    auto& j = out.joints;
+    j.smallMinAngle    = requireScalar<double>(jn, "small_min_angle", J);
+    j.smallMaxAngle    = requireScalar<double>(jn, "small_max_angle", J);
+    j.smallCenterAngle = requireScalar<double>(jn, "small_center_angle", J);
+    if (!(j.smallMinAngle < j.smallMaxAngle))
+        throw std::runtime_error("RobotConfig: '" + J + "' 的 small_min_angle 必须小于 small_max_angle");
+    if (j.smallCenterAngle < j.smallMinAngle || j.smallCenterAngle > j.smallMaxAngle)
+        throw std::runtime_error("RobotConfig: '" + J + ".small_center_angle' 必须落在小 yaw 行程内");
+    if (j.smallMinAngle < lim.smallYawMin - 1e-12 || j.smallMaxAngle > lim.smallYawMax + 1e-12) {
+        throw std::runtime_error("RobotConfig: '" + J + "' 的小 yaw 行程必须落在 "
+                                 "'" + L + "' 的 [small_yaw_min, small_yaw_max] 内");
+    }
+
+    // ── splitter（大小 yaw 拆分器：软限位比例 + 大 yaw 平滑轨迹规划器）──
+    const YAML::Node& sp = node["splitter"];
+    if (!sp || !sp.IsMap()) throw std::runtime_error("RobotConfig: 缺少 '" + S + ".splitter' 配置段");
+    const std::string SP = S + ".splitter";
+    auto& s = out.splitter;
+    s.smallSoftLimitRatio    = requireScalar<double>(sp, "small_soft_limit_ratio", SP);
+    s.plannerMaxVelocity     = requireScalar<double>(sp, "planner_max_velocity", SP);
+    s.plannerMaxAcceleration = requireScalar<double>(sp, "planner_max_acceleration", SP);
+    s.plannerMaxJerk         = requireScalar<double>(sp, "planner_max_jerk", SP);
+    s.plannerSubsteps        = requireScalar<int>(sp, "planner_substeps", SP);
+    if (!(s.smallSoftLimitRatio > 0.0 && s.smallSoftLimitRatio <= 1.0))
+        throw std::runtime_error("RobotConfig: '" + SP + ".small_soft_limit_ratio' 必须落在 (0, 1]");
+    if (!(s.plannerMaxVelocity > 0.0) || !(s.plannerMaxAcceleration > 0.0) ||
+        !(s.plannerMaxJerk > 0.0))
+        throw std::runtime_error("RobotConfig: '" + SP + "' 的 planner_max_velocity / "
+                                 "planner_max_acceleration / planner_max_jerk 必须 > 0");
+    if (s.plannerSubsteps < 1)
+        throw std::runtime_error("RobotConfig: '" + SP + ".planner_substeps' 必须 >= 1");
+}
+
+// 解析 common.big_small_yaw：构型开关 + 三支（single / big_small / roll_gimbal）。
+// ⚠ 约定：**只需填写当前 mode 那一支**；其他支可以整段省略，若写了则同样严格校验
 //   （缺字段报错），当前构型那一支缺失或字段不全一律抛出异常。
 void parseBigSmallYawParams(const YAML::Node& bs, RobotConfig::BigSmallYawParams& out) {
     const std::string S = "common.big_small_yaw";
     if (!bs || !bs.IsMap()) throw std::runtime_error("RobotConfig: 缺少 '" + S + "' 配置段");
 
-    // 构型开关（字符串，仅接受 single / big_small）
+    // 构型开关（字符串，仅接受 single / big_small / roll_gimbal）
     const std::string modeStr = requireScalar<std::string>(bs, "mode", S);
-    if (modeStr == "single")         out.mode = YawMode::SINGLE;
-    else if (modeStr == "big_small") out.mode = YawMode::BIG_SMALL;
-    else throw std::runtime_error("RobotConfig: " + S + ".mode 只能是 'single' 或 "
-                                  "'big_small'，实际为 '" + modeStr + "'");
+    if (modeStr == "single")           out.mode = YawMode::SINGLE;
+    else if (modeStr == "big_small")   out.mode = YawMode::BIG_SMALL;
+    else if (modeStr == "roll_gimbal") out.mode = YawMode::ROLL_GIMBAL;
+    else throw std::runtime_error("RobotConfig: " + S + ".mode 只能是 'single'、'big_small' 或 "
+                                  "'roll_gimbal'，实际为 '" + modeStr + "'");
 
-    // 两支：存在即严格校验
-    out.singlePresent   = (bool)bs["single"];
-    out.bigSmallPresent = (bool)bs["big_small"];
-    if (out.singlePresent)   parseSingleYawBranch(bs["single"], out.single);
-    if (out.bigSmallPresent) parseBigSmallYawBranch(bs["big_small"], out.bigSmall);
+    // 三支：存在即严格校验
+    out.singlePresent      = (bool)bs["single"];
+    out.bigSmallPresent    = (bool)bs["big_small"];
+    out.rollGimbalPresent  = (bool)bs["roll_gimbal"];
+    if (out.singlePresent)     parseSingleYawBranch(bs["single"], out.single);
+    if (out.bigSmallPresent)   parseBigSmallYawBranch(bs["big_small"], out.bigSmall);
+    if (out.rollGimbalPresent) parseRollGimbalBranch(bs["roll_gimbal"], out.rollGimbal);
 
-    // 当前构型那一支必须存在（另一支缺失是允许的）
+    // 当前构型那一支必须存在（其他支缺失是允许的）
     if (out.mode == YawMode::SINGLE && !out.singlePresent) {
         throw std::runtime_error("RobotConfig: " + S + ".mode = 'single' 时必须提供 "
                                  "'" + S + ".single' 配置段（本构型的 tf / robot_controller）");
@@ -501,6 +634,11 @@ void parseBigSmallYawParams(const YAML::Node& bs, RobotConfig::BigSmallYawParams
     if (out.mode == YawMode::BIG_SMALL && !out.bigSmallPresent) {
         throw std::runtime_error("RobotConfig: " + S + ".mode = 'big_small' 时必须提供 "
                                  "'" + S + ".big_small' 配置段"
+                                 "（本构型的 tf / robot_controller / joints / splitter）");
+    }
+    if (out.mode == YawMode::ROLL_GIMBAL && !out.rollGimbalPresent) {
+        throw std::runtime_error("RobotConfig: " + S + ".mode = 'roll_gimbal' 时必须提供 "
+                                 "'" + S + ".roll_gimbal' 配置段"
                                  "（本构型的 tf / robot_controller / joints / splitter）");
     }
 }
@@ -621,6 +759,19 @@ RobotConfig RobotConfig::load(const std::string& yamlPath) {
             cfg.common.sentryController.pitchScanFallTimeSec <= 0.0) {
             throw std::runtime_error("RobotConfig: common.sentry_controller.pitch_scan_rise_time_sec / "
                                      "pitch_scan_fall_time_sec 必须 > 0");
+        }
+        // roll_gimbal 构型：扫描段的虚拟 pitch 目标必须落在控制器 pitch 行程（目标限位）内，
+        // 否则扫描序列会被输出端夹限位、上界处出现平台段。
+        if (cfg.common.bigSmallYaw.mode == YawMode::ROLL_GIMBAL) {
+            const auto& pitchLimit =
+                cfg.common.bigSmallYaw.rollGimbal.robotController.targetLimits;
+            if (cfg.common.sentryController.pitchScanMin < pitchLimit.pitchMin ||
+                cfg.common.sentryController.pitchScanMax > pitchLimit.pitchMax) {
+                throw std::runtime_error(
+                    "RobotConfig: roll_gimbal 构型下 common.sentry_controller.pitch_scan_min / "
+                    "pitch_scan_max 必须落在 roll_gimbal.robot_controller.target_limits 的 "
+                    "pitch 行程内");
+            }
         }
     }
 

@@ -431,12 +431,12 @@ void ArmorVisualizer::renderXY(const ArmorVisualizationData& data) {
         }
     }
 
-    // ── 大小 yaw 线段（仅 mode = big_small 填充）──
+    // ── 双 yaw 线段（BIG_SMALL 与 ROLL_GIMBAL 共用；SINGLE 不填充）──
     // 两段**固定长度**（kYawSegLenM）方向线段，避免按两轴实际间距画会太短：
     //   · 大 yaw 线段（绿）：起点 = 大 yaw 轴在 XY 平面上的位置（≈ 底盘位置），
     //     方向 = ψ_big（大 yaw 平台 x 轴的世界方位角）；
     //   · 小 yaw 线段（青）：起点 = 大 yaw 起点 + Rz(θ_big)·d 的 xy 分量
-    //     （d = 小 yaw 轴相对大 yaw 轴的偏移，随大 yaw 旋转），方向 = ψ_small（瞄准方位角）；
+    //     （d = 小 yaw 轴相对大 yaw 轴的有效偏移，随大 yaw 旋转），方向 = ψ_small（瞄准方位角）；
     //   · 小 yaw 线段画在大 yaw 线段之上，便于直接看出“小 yaw 需要偏离多少”。
     if (data.big_small.valid) {
         constexpr float kYawSegLenM = 0.5f;   // 线段固定长度（米）

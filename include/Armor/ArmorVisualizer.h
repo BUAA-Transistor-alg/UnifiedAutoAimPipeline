@@ -60,7 +60,7 @@ struct ArmorVisualizationData {
         cv::Vec3f aim_point = cv::Vec3f(0, 0, 0);          // 瞄准目标位置（world，米）
     } xy;
 
-    // ---- 大小 yaw 构型数据（仅 config common.big_small_yaw.mode = big_small 时填充）----
+    // ---- 双 yaw 构型数据（BIG_SMALL 与 ROLL_GIMBAL 共用；仅 SINGLE 时不填充）----
     // XY 平面窗口据此绘制两段固定长度线段：大 yaw 线段（绿，起点 = 大 yaw 轴在 XY 平面的
     // 位置）与小 yaw 线段（青，起点 = 大 yaw 起点 + Rz(θ_big)·小 yaw 轴偏移的 xy 分量），
     // 长度相同（固定值），小 yaw 线段画在大 yaw 线段之上；主画面文字区显示角度/参考/越限。
@@ -80,7 +80,8 @@ struct ArmorVisualizationData {
         bool   split_over_limit = false;
         double split_theta_small_max_abs = 0.0;
         double split_soft_min = 0.0, split_soft_max = 0.0;
-        // 小 yaw 轴相对大 yaw 轴的偏移（大 yaw 系，米）
+        // 小 yaw 轴相对大 yaw 轴的有效偏移（大 yaw 系，米；ROLL_GIMBAL 含 roll 节点
+        // 位置与当前真实 roll 角旋转 Ry(roll)·small yaw 偏移）
         cv::Vec3f small_axis_offset = cv::Vec3f(0.0f, 0.0f, 0.0f);
     } big_small;
 

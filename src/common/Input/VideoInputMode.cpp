@@ -47,6 +47,8 @@ void VideoInputMode::parseExtraInputInfoFile() {
     string line;
     bool format_detected = false;   // 首个非注释数据行决定文件格式
     format_v2_ = false;
+    format_v3_ = false;
+    format_v4_ = false;
     while (getline(file, line)) {
         line_no++;
 
@@ -71,19 +73,22 @@ void VideoInputMode::parseExtraInputInfoFile() {
         }
 
         // 格式探测（按列数，优先取更长的新格式）：
-        //   v3 = 21 列（v2 + 大小 yaw 包 6 列）；v2 = 15 列（单 yaw 包 11 列）；
-        //   v1 = 原 8 列（frame_index dt x y z yaw pitch roll）
+        //   v4 = 22 列（v3 + 真实 roll 角 1 列，ROLL_GIMBAL 用）；
+        //   v3 = 21 列（v2 + big_small 包 6 列，BIG_SMALL / ROLL_GIMBAL 共用，后者无 roll 角）；
+        //   v2 = 15 列（单 yaw 包 11 列）；v1 = 原 8 列（frame_index dt x y z yaw pitch roll）
         if (!format_detected) {
-            format_v3_ = (tokens.size() >= 21);
-            format_v2_ = !format_v3_ && (tokens.size() >= 15);
+            format_v4_ = (tokens.size() >= 22);
+            format_v3_ = !format_v4_ && (tokens.size() >= 21);
+            format_v2_ = !format_v4_ && !format_v3_ && (tokens.size() >= 15);
             format_detected = true;
         }
 
-        if (format_v3_) {
-            if (tokens.size() < 21) {
+        if (format_v4_ || format_v3_) {
+            const size_t min_cols = format_v4_ ? 22 : 21;
+            if (tokens.size() < min_cols) {
                 cerr << "[VideoInputMode] WARNING: Extra info line " << line_no
-                     << " (v3) has insufficient fields (" << tokens.size()
-                     << " < 21), skipping: " << trimmed << endl;
+                     << " (v" << (format_v4_ ? 4 : 3) << ") has insufficient fields ("
+                     << tokens.size() << " < " << min_cols << "), skipping: " << trimmed << endl;
                 continue;
             }
             ExtraFrameEntry entry;
@@ -104,7 +109,7 @@ void VideoInputMode::parseExtraInputInfoFile() {
                 entry.full_info.chassis_x     = stod(tokens[12]);
                 entry.full_info.chassis_y     = stod(tokens[13]);
                 entry.full_info.chassis_z     = stod(tokens[14]);
-                // 大小 yaw 包（v3 追加列）
+                // big_small 包（v3 追加列；BIG_SMALL / ROLL_GIMBAL 共用）
                 entry.has_big_small_info = true;
                 entry.full_info.big_small.yaw_big_pos     = stod(tokens[15]);
                 entry.full_info.big_small.yaw_small_pos   = stod(tokens[16]);
@@ -112,6 +117,10 @@ void VideoInputMode::parseExtraInputInfoFile() {
                 entry.full_info.big_small.imu_euler_pitch = stod(tokens[18]);
                 entry.full_info.big_small.imu_euler_roll  = stod(tokens[19]);
                 entry.full_info.big_small.pitch_angle     = stod(tokens[20]);
+                if (format_v4_) {
+                    // v4：ROLL_GIMBAL 控制器反馈的真实 roll 关节角（其他构型录制为 nan）
+                    entry.full_info.big_small.roll_angle = stod(tokens[21]);
+                }
 
                 extra_info_map_[frame_idx] = entry;
                 if (frame_idx > extra_info_max_frame_) {
@@ -186,7 +195,8 @@ void VideoInputMode::parseExtraInputInfoFile() {
     }
 
     cout << "[VideoInputMode] Loaded " << extra_info_map_.size()
-         << " Extra info entries (format v" << (format_v3_ ? "3" : (format_v2_ ? "2" : "1"))
+         << " Extra info entries (format v"
+         << (format_v4_ ? "4" : (format_v3_ ? "3" : (format_v2_ ? "2" : "1")))
          << ", max frame index: " << extra_info_max_frame_ << ")";
     if (skip_unaccepted_frames_) {
         cout << " [skip unaccepted frames: ON]";
@@ -273,14 +283,15 @@ bool VideoInputMode::getNextFrame(cv::Mat& frame,
             }
 
             if (last_valid_entry_.has_full_info) {
-                // v2 / v3：ExtraInputInfo 按原样还原（未记录的那一包保持 NaN；
-                // v2 没有大小 yaw 包 ⇒ 回放大小 yaw 构型时会立刻在 TfTreeSync 报错，
-                // 不会静默用 NaN 算姿态）。
+                // v2 / v3 / v4：ExtraInputInfo 按原样还原（未记录的那一包保持 NaN；
+                // v2 没有 big_small 包、v3 没有 roll_angle ⇒ 回放 BIG_SMALL / ROLL_GIMBAL
+                // 构型时会立刻在 TfTreeSync 报错，不会静默用 NaN 或固定值算姿态）。
                 extra_info = last_valid_entry_.full_info;
             } else {
                 // v1：解析出的相机欧拉角 → chassis 欧拉角 且 imu_euler 同值，
                 // 相机坐标 → 底盘 xyz；**当前构型**的关节角包显式填 0
-                // （v1 记录不含任何云台关节角），另一包保持 NaN。
+                // （v1 记录不含任何云台关节角；BIG_SMALL / ROLL_GIMBAL 填 big_small 包），
+                // 另一包保持 NaN。
                 extra_info = ExtraInputInfo{};
                 extra_info.chassis_x     = last_valid_entry_.x;
                 extra_info.chassis_y     = last_valid_entry_.y;
@@ -301,6 +312,7 @@ bool VideoInputMode::getNextFrame(cv::Mat& frame,
             }
         } else {
             // 完全没有 extra-info 文件：底盘位姿为 0，当前构型关节角包填 0
+            // （BIG_SMALL / ROLL_GIMBAL 填 big_small 包）
             extra_info = ExtraInputInfo{};
             extra_info.fillCurrentPackZeros(RobotConfig::instance().common.bigSmallYaw.mode);
         }

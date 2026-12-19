@@ -9,8 +9,8 @@
 // ⚠ 重要约定（给后续修改者）：机器配置文件中的所有参数均为必填，本文件及
 //   RobotConfig.cpp 中不设任何默认值/回退值——缺段或缺字段时 RobotConfig::load
 //   直接抛出异常退出，绝不静默采用默认值。
-//   **唯一例外**：common.big_small_yaw 下按 yaw 构型分为 single / big_small 两支，
-//   只需填写当前 mode 对应的那一支（另一支可整段省略——两种构型的参数互不通用，
+//   **唯一例外**：common.big_small_yaw 下按 yaw 构型分为 single / big_small / roll_gimbal 三支，
+//   只需填写当前 mode 对应的那一支（其他支可整段省略——各构型的参数互不通用，
 //   写没用到的那一份纯属冗余）；当前构型那一支内部的字段依旧全部必填。
 //   **第二处例外**：common.sentry_controller 下，总开关 enabled 必填，其余字段
 //   仅当 enabled = true 时必填（关闭时可整段省略，代码不读取、不校验）。
@@ -21,9 +21,9 @@
 //
 // 机器配置文件顶层分为四个大类：
 //   - common      ：两个流水线共用的参数（tf 偏移 / 相机内参 / 弹道 / MPC / 输入控制器 /
-//                    min_delay_seconds 等；其中 common.big_small_yaw 决定 yaw 构型
-//                    （single = 旧单 yaw / big_small = 大/小双 yaw）并提供新构型的
-//                    tcbs::RobotController 参数与大小 yaw 拆分器参数，见 YawMode）
+//                    min_delay_seconds 等；其中 common.big_small_yaw 决定云台构型
+//                    （single = 单 yaw / big_small = 大/小双 yaw / roll_gimbal = 大/小双 yaw +
+//                    锁定 roll）并提供对应控制器参数与大小 yaw 拆分器参数，见 YawMode）
 //   - armor     ：Armor 流水线独占参数（推理模型 / 批量 / 观测丢失超时 /
 //                   OutpostESEKF 与 SuperPower EKF 滤波参数 / 自适应 ROI）
 //   - power_rune  ：PowerRune 流水线独占参数（推理模型 / NMS / 阈值 / 批量）
@@ -38,6 +38,7 @@
 #define ROBOT_CONFIG_H
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <array>
 #include <vector>
@@ -46,14 +47,18 @@
 
 // yaw 构型（config: common.big_small_yaw.mode；**初始化时定型，运行中不可切换**）：
 //   SINGLE    ：单 yaw（旧，TorqueController 子模组）：chassis -> yaw -> pitch -> ...
-//   BIG_SMALL ：大/小双 yaw（新，TorqueControllerForBigSmallYaw_v2 子模组）：
+//   BIG_SMALL ：大/小双 yaw（TorqueControllerForBigSmallYaw_v2 子模组）：
 //               chassis -> yaw_big -> yaw_small -> pitch -> ...
+//   ROLL_GIMBAL：大/小双 yaw + 锁定 roll（TorqueControllerForRollGimbal 子模组）：
+//               chassis -> yaw_big -> roll(锁定) -> yaw_small -> pitch -> ...
 // 构型决定变换树节点结构、ExtraInputInfo 使用哪一包关节角、瞄准解算几何与输出模式，
 // 因此两边（树 / 输入信息 / 状态包）都按本构型只填自己那一包，另一包整体置 NaN，
 // 越界调用（如单 yaw 下调 setYawBig）直接抛出异常，绝不静默混用。
+// BIG_SMALL 与 ROLL_GIMBAL 两种双 yaw 构型共用 ExtraInputInfo 的 big_small 包。
 enum class YawMode {
-    SINGLE    = 0,
-    BIG_SMALL = 1,
+    SINGLE      = 0,
+    BIG_SMALL   = 1,
+    ROLL_GIMBAL = 2,
 };
 
 class RobotConfig {
@@ -373,6 +378,67 @@ public:
         };
         BigSmallBranch bigSmall;
         bool bigSmallPresent = false;   // 配置文件中是否写了 big_small 支（写了就严格校验）
+
+        // ── roll_gimbal 构型分支（mode = roll_gimbal 时必填；其他构型下可整段省略）──
+        // 对应子模组 TorqueControllerForRollGimbal（tcrg::control::RobotController）：
+        // 关节顺序与动力学链：chassis -> yaw_big(z) -> roll(y，机械锁定) -> yaw_small(z)
+        // -> pitch(x) -> head。roll 锁定角在子模组内固定为 kCalibratedRoll。
+        // 该分支的 tf 字段与单 yaw / big_small 分支**不同**（完整 3D 关节偏移 + roll 锁定角），
+        // 因此独立定义；ExtraInputInfo 仍复用 big_small 包。
+        struct RollGimbalBranch {
+            struct TfOffsets {
+                // 大 yaw 关节相对 chassis 的固定位置（米）
+                float bigYawOffsetX, bigYawOffsetY, bigYawOffsetZ;
+                // roll 关节相对大 yaw 的固定位置（米，大 yaw 系）
+                float rollOffsetX, rollOffsetY, rollOffsetZ;
+                // 锁定 roll 角（rad，绕 y 轴，ZXY 的 roll 分量；须与子模组 kCalibratedRoll 一致）
+                double rollLockedAngle;
+                // 小 yaw 关节相对 roll 的固定位置（米，roll 系）
+                float smallYawOffsetX, smallYawOffsetY, smallYawOffsetZ;
+                // pitch 关节相对小 yaw 的固定位置（米，小 yaw 系）
+                float pitchOffsetX, pitchOffsetY, pitchOffsetZ;
+                // head 系偏移（米；head = pitch 关节坐标系）
+                float imuOffsetX, imuOffsetY, imuOffsetZ;
+                float cameraOffsetX, cameraOffsetY, cameraOffsetZ;
+                float muzzleOffsetX, muzzleOffsetY, muzzleOffsetZ;
+            };
+            TfOffsets tf;
+
+            // tcrg::control::RobotController 构造与目标约束
+            struct RobotControllerParams {
+                std::string deviceName;   // 现场设备共享内存名（子模组 start(device)，如 /bcl_serial_comm）
+                double dtControl;         // 目标序列间隔（秒），必须为 0.01（子模组固定 10 ms 点间隔）
+                // 目标限位（子模组 field_limits）：小 yaw / pitch 为标定后的关节角目标范围。
+                // 大 yaw 不设旋转角限位：输出每点按 [-π, π] 单圈表示（子模组输入协议要求，
+                // 内部按相邻最短角差展开多圈），累计转角与圈数不受限制。
+                struct TargetLimits {
+                    double smallYawMin, smallYawMax;
+                    double pitchMin, pitchMax;
+                };
+                TargetLimits targetLimits;
+            };
+            RobotControllerParams robotController;
+
+            // 小 yaw 关节行程与回中目标（rad）：仅拆分器使用（须落在目标限位内）
+            struct JointParams {
+                double smallMinAngle;
+                double smallMaxAngle;
+                double smallCenterAngle;
+            };
+            JointParams joints;
+
+            // 大小 yaw 拆分器（bsy::BigSmallYawSplitter）参数
+            struct SplitterParams {
+                double smallSoftLimitRatio;
+                double plannerMaxVelocity;
+                double plannerMaxAcceleration;
+                double plannerMaxJerk;
+                int    plannerSubsteps;
+            };
+            SplitterParams splitter;
+        };
+        RollGimbalBranch rollGimbal;
+        bool rollGimbalPresent = false;   // 配置文件中是否写了 roll_gimbal 支（写了就严格校验）
     };
 
     // 流水线缓冲队列与批量参数（config 各流水线段的 pipeline 子段）
@@ -665,21 +731,35 @@ public:
         // ⚠ config 里只需填写当前 mode 那一支（见 BigSmallYawParams 与 yaml 文件头约定）。
         BigSmallYawParams bigSmallYaw;
 
-        /// 当前构型（bigSmallYaw.mode）对应的 tf 偏移（另一支可能不存在，不读取）
+        /// 当前构型（bigSmallYaw.mode）对应的 tf 偏移（另一支可能不存在，不读取）。
+        /// ROLL_GIMBAL 有独立的 3D 关节偏移结构（RollGimbalBranch::TfOffsets），
+        /// 调用方须按模式分支，本函数只服务 SINGLE / BIG_SMALL（越界调用抛出异常）。
         const TfOffsets& tf() const {
-            return (bigSmallYaw.mode == YawMode::SINGLE) ? bigSmallYaw.single.tf
-                                                         : bigSmallYaw.bigSmall.tf;
+            if (bigSmallYaw.mode == YawMode::SINGLE) return bigSmallYaw.single.tf;
+            if (bigSmallYaw.mode == YawMode::BIG_SMALL) return bigSmallYaw.bigSmall.tf;
+            throw std::logic_error("RobotConfig::tf() 只适用于 single / big_small 构型；"
+                                   "roll_gimbal 构型的 tf 在 common.big_small_yaw.roll_gimbal.tf");
         }
-        /// 当前构型的控制周期（秒）：两构型语义相同（预测序列间隔 / MPC 步长 /
+        /// 当前构型的控制周期（秒）：三构型语义相同（预测序列间隔 / MPC 步长 /
         /// 后台 loop 周期），取自该构型分支的 robot_controller.dt_control
         double dtControl() const {
-            return (bigSmallYaw.mode == YawMode::SINGLE)
-                       ? bigSmallYaw.single.robotController.dtControl
-                       : bigSmallYaw.bigSmall.robotController.dtControl;
+            switch (bigSmallYaw.mode) {
+                case YawMode::SINGLE:
+                    return bigSmallYaw.single.robotController.dtControl;
+                case YawMode::BIG_SMALL:
+                    return bigSmallYaw.bigSmall.robotController.dtControl;
+                case YawMode::ROLL_GIMBAL:
+                    return bigSmallYaw.rollGimbal.robotController.dtControl;
+            }
+            throw std::logic_error("RobotConfig::dtControl(): 未知 YawMode");
         }
         /// 单 yaw 构型（tcs::RobotController）参数；构型不符时内部为空分支（不要读取）
         const RobotControllerParams& singleYawRobotController() const {
             return bigSmallYaw.single.robotController;
+        }
+        /// roll_gimbal 构型分支（chassis -> yaw_big -> 锁定 roll -> yaw_small -> pitch）
+        const BigSmallYawParams::RollGimbalBranch& rollGimbalBranch() const {
+            return bigSmallYaw.rollGimbal;
         }
 
         // 输入模式相机参数（common.input_mode）：两流水线共用，按输入模式自动选择

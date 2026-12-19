@@ -461,6 +461,8 @@ d::SessionInfo applicationSessionInfo() {
     return info;
 }
 
+// 输入/感知/跟踪/预测阶段日志按单 yaw 关节语义定义。两种双 yaw 构型
+// （BIG_SMALL / ROLL_GIMBAL）共用 big_small 包，本帧只填 big_small 包时跳过这些阶段。
 bool singleYawFrame(const PipelineResult& result) {
     return result.valid && (result.extra_info.single.valid() || !result.extra_info.big_small.valid());
 }
@@ -717,6 +719,7 @@ diagnostics::DiagnosticStamp Log::recordInputData(diagnostics::TimePoint frame_t
         stamp.imu_sample_id = extra_info.diagnostic_imu_sample->sample_id;
     extra_info.diagnostic_frame_id = stamp.frame_id;
     if (!enabled(Stage::Input)) return stamp;
+    // 双 yaw 构型（BIG_SMALL / ROLL_GIMBAL）的关节量在 big_small 包，输入阶段日志不适用。
     if (!extra_info.single.valid() && extra_info.big_small.valid()) return stamp;
 
     InputData data{};

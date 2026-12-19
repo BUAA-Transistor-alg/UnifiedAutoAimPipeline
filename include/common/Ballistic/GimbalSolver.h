@@ -22,13 +22,16 @@
 //   由配置定型，见 RobotTfTree），供坐标解算使用，与外部实时变换树互不影响；
 // - yaw 解算（由 RobotTfTree::computeYawToAimTarget 迁移而来，语义不变）：
 //   在 pitch 关节为 0 时，使 muzzle 系 +y 射线在 world xy 平面上的投影经过目标点 xy 投影；
-//   ★ 大小 yaw 构型（YawMode::BIG_SMALL）下的推广：原 yaw 关节拆成串联的
-//     yaw_big -> yaw_small，两级绕 z 的旋转**可合并**，但小 yaw 轴相对大 yaw 轴
-//     有横向偏移 p_s（配置 common.big_small_yaw.small_yaw_offset_*），该偏移随大 yaw
+//   ★ 双 yaw 构型（YawMode::BIG_SMALL / YawMode::ROLL_GIMBAL）下的推广：原 yaw 关节拆成
+//     串联的两级绕 z 旋转，两级旋转**可合并**，但小 yaw 轴相对大 yaw 轴有横向偏移
+//     p_s（RobotTfTree::effectiveSmallYawAxisOffset()，大 yaw 系），该偏移随大 yaw
 //     一起旋转。因此把「有效 yaw 旋转中心」取为
 //         K_s(θ_big) = chassis + Rc·( p_big + Rz(θ_big)·p_s )
 //     后，原来的解算公式**完全不变**，解出的 yaw = θ_total = θ_big + θ_small
-//     （即“小 yaw 输出相对底盘的等效关节角”，加底盘 yaw 修正后就是小 yaw 输出世界方位角）。
+//     （虚拟纯 yaw 链的“等效总关节角”，加底盘 yaw 修正后就是小 yaw 输出世界方位角）。
+//     ROLL_GIMBAL 的 p_s 已把锁定 roll 折进大 yaw 系（roll 偏移 + Ry(r)·small yaw 偏移），
+//     pitchPos 取 PITCH 节点位置（3D），解算的是虚拟 yaw/pitch（精确关节换算见
+//     RollGimbalKinematics.h）。
 //     大 yaw 关节角 θ_big 由调用方按预测时刻给定（见
 //     solveAim(target, bulletVelocity, yawBig) / computeYawToAimTarget(..., yawBig, ...)），
 //     单 yaw 构型下等价于原来的行为。
@@ -40,7 +43,7 @@ class GimbalSolver {
 public:
     // ============ 发射几何快照与初始状态（世界系） ============
     // 一次求解期间保持不变；yaw_position 为有效 yaw 中心在 chassis 系中的位置。
-    // BIG_SMALL 下固定快照的大 yaw，待求 yaw 仍为 yaw_big + yaw_small。
+    // 双 yaw 构型下固定快照的大 yaw，待求 yaw 仍为 yaw_big + yaw_small。
     struct LaunchGeometry {
         Eigen::Vector3d chassis_position = Eigen::Vector3d::Zero();
         // 自身平动速度（world 系，m/s）：发射时刻的平台速度，叠加进弹丸世界初速度。
@@ -66,7 +69,7 @@ public:
         Eigen::Matrix<double, 3, 2> velocity_jacobian = Eigen::Matrix<double, 3, 2>::Zero();
     };
 
-    // 只读内部树；BIG_SMALL 且 yawBig 有限时使用给定大 yaw，其余情况使用当前树状态。
+    // 只读内部树；双 yaw 构型且 yawBig 有限时使用给定大 yaw，其余情况使用当前树状态。
     LaunchGeometry captureLaunchGeometry(
         float yawBig = std::numeric_limits<float>::quiet_NaN()) const;
     // 只计算候选发射姿态，不修改坐标树，可对同一快照并行调用。
@@ -77,7 +80,7 @@ public:
     struct AimResult {
         bool   success = false;   // 是否解算成功
         float  yaw     = 0.0f;    // 解算出的 yaw（弧度，归一化到 (-pi, pi]）；
-                                  // 大小 yaw 构型下为 θ_total = θ_big + θ_small
+                                  // 双 yaw 构型下为 θ_total = θ_big + θ_small
         float  pitch   = 0.0f;    // 解算出的 pitch（弧度）
         double distance = 0.0;    // 弹道最近点与目标的距离（米）
         double flight_time = 0.0; // 解算成功时选取的云台角度参数所用的弹道飞行时间（秒）
@@ -91,13 +94,17 @@ public:
     RobotTfTree& tree() { return *tree_; }
     const RobotTfTree& tree() const { return *tree_; }
 
-    // 当前 yaw 构型（由内部树构造时定型）
+    // 当前 yaw 构型（由内部树构造时定型）：
+    //   isDualYaw()：BIG_SMALL 或 ROLL_GIMBAL（所有通用双 yaw 判断一律用它）；
+    //   isBigSmallYaw() / isRollGimbal()：严格构型判断。
+    bool isDualYaw() const { return tree_->isDualYaw(); }
     bool isBigSmallYaw() const { return tree_->isBigSmallYaw(); }
+    bool isRollGimbal() const { return tree_->isRollGimbal(); }
 
     // 有效 yaw 旋转中心相对 chassis 的位置（米，chassis 系）：
     //   SINGLE    ：yaw 节点位置；
-    //   BIG_SMALL ：p_big + Rz(θ_big)·p_small。
-    // 无参版用内部树当前的大 yaw 关节角；带 yawBig 版用于并行解算（BIG_SMALL 专用）。
+    //   双 yaw    ：p_big + Rz(θ_big)·effectiveSmallYawAxisOffset()。
+    // 无参版用内部树当前的大 yaw 关节角；带 yawBig 版用于并行解算（双 yaw 专用）。
     cv::Vec3f effectiveYawPos() const;
     cv::Vec3f effectiveYawPos(float yawBig) const;
 
@@ -131,12 +138,12 @@ public:
     // 原有"水平瞄准"语义。只读取内部树节点数据，不依赖变换缓存，不受上锁限制。
     // 成功返回 true 并写入 yawOut（归一化到 (-pi, pi]）；
     // 失败（退化 / 无解 / 射线背向目标等）返回 false，yawOut 置为内部树当前 yaw。
-    // ★ 大小 yaw 构型下解出的是 θ_total = θ_big + θ_small（用内部树**当前** θ_big 算有效
+    // ★ 双 yaw 构型下解出的是 θ_total = θ_big + θ_small（用内部树**当前** θ_big 算有效
     //   旋转中心；预测时域内应改用下面的带 yawBig 重载，逐点给出该时刻的大 yaw 关节角）。
     bool computeYawToAimTarget(const cv::Vec3f& targetWorld, float pitch, float& yawOut) const;
 
-    // 大小 yaw 构型专用重载：显式给出该预测时刻的大 yaw 关节角 θ_big（弧度，相对底盘），
-    // 有效 yaw 旋转中心随之 = p_big + Rz(θ_big)·p_small，解出的 yaw = θ_total。
+    // 双 yaw 构型专用重载：显式给出该预测时刻的大 yaw 关节角 θ_big（弧度，相对底盘），
+    // 有效 yaw 旋转中心随之 = p_big + Rz(θ_big)·effectiveSmallYawAxisOffset()，解出的 yaw = θ_total。
     // 单 yaw 构型下调用本重载抛出 std::logic_error（构型不匹配，防止误用）。
     bool computeYawToAimTarget(const cv::Vec3f& targetWorld, float pitch, float yawBig,
                                float& yawOut) const;
@@ -156,7 +163,7 @@ public:
     bool computePitchToAimTarget(const cv::Vec3f& targetWorld, float yaw, double bulletVelocity,
                                  float& pitchOut, double& minDistanceOut,
                                  double& minDistancePlaneOut, double& flightTimeOut) const;
-    // 大小 yaw 构型专用重载：额外显式给出大 yaw 关节角 θ_big（用于有效 yaw 旋转中心）
+    // 双 yaw 构型专用重载：额外显式给出大 yaw 关节角 θ_big（用于有效 yaw 旋转中心）
     bool computePitchToAimTarget(const cv::Vec3f& targetWorld, float yaw, double bulletVelocity,
                                  float yawBig,
                                  float& pitchOut, double& minDistanceOut,
@@ -168,7 +175,7 @@ public:
 
     // yaw 系原点（yaw 关节旋转中心）在 world 系下的坐标（只读节点数据，不依赖缓存/上锁）。
     // 供 fire 判定的动态角度阈值计算（瞄准目标与 yaw 原点在 world xy 平面的投影距离）。
-    // 大小 yaw 构型下取**小 yaw 轴**的旋转中心（含随 θ_big 旋转的偏移）。
+    // 双 yaw 构型下取**小 yaw 轴**的旋转中心（含随 θ_big 旋转的偏移）。
     cv::Vec3f yawWorldOrigin() const;
 
     // 打包解算：先以 pitch = 0 解 yaw，再以该 yaw 解 pitch；
@@ -179,7 +186,7 @@ public:
     // 使用初始弹速（config mcu_telemetry.bullet_velocity.initial，可经
     // setBulletVelocity 覆盖；实际解算时由 SequencePredictor 每帧同步最新遥测值）
     AimResult solveAim(const cv::Vec3f& targetWorld) const;
-    // 大小 yaw 构型专用：显式给出该预测时刻的大 yaw 关节角 θ_big（单 yaw 构型下抛出异常）
+    // 双 yaw 构型专用：显式给出该预测时刻的大 yaw 关节角 θ_big（单 yaw 构型下抛出异常）
     AimResult solveAim(const cv::Vec3f& targetWorld, double bulletVelocity, float yawBig) const;
 
 private:
@@ -194,16 +201,16 @@ private:
         double    stopZ;             // 弹道计算截止高度（world 系，米，由 buildContext 从配置赋值）
     };
     EvalContext buildContext() const;
-    // 带显式大 yaw 关节角（BIG_SMALL 专用；构造时由配置定型，SINGLE 下调用抛出异常）
+    // 带显式大 yaw 关节角（双 yaw 专用；构造时由配置定型，SINGLE 下调用抛出异常）
     EvalContext buildContext(float yawBig) const;
 
-    // 当前两级 yaw 关节角之和（SINGLE = yaw 关节角；BIG_SMALL = θ_big + θ_small）
+    // 当前两级 yaw 关节角之和（SINGLE = yaw 关节角；双 yaw = θ_big + θ_small）
     float currentTotalYaw() const;
 
     // yaw 解算主体（几何快照 ctx + 给定 pitch；ctx.yawPos = 有效 yaw 旋转中心）
     bool computeYawToAimTargetImpl(const EvalContext& ctx, const cv::Vec3f& targetWorld,
                                    float pitch, float& yawOut) const;
-    // solveAim 主体（useYawBig = true 时用显式大 yaw 关节角，仅 BIG_SMALL）
+    // solveAim 主体（useYawBig = true 时用显式大 yaw 关节角，仅双 yaw）
     AimResult solveAimImpl(const cv::Vec3f& targetWorld, double bulletVelocity,
                            bool useYawBig, float yawBig) const;
     // pitch 解算主体（几何快照 ctx + 给定 yaw）
