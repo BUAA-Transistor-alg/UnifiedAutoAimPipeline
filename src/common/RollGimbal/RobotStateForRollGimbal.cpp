@@ -155,7 +155,10 @@ RobotState toRobotState(const tcrg::control::RobotController::State& st,
         zxyFromRotation(R0, s.info_chassis_yaw, s.info_chassis_pitch, s.info_chassis_roll);
     }
 
-    // ── 4. 虚拟世界方位角 ──
+    // ── 3b. 子模组底盘反解 yaw（大 yaw 世界系目标的换算基准；无解算时与 chassis_yaw 一致）──
+    s.controller_base_yaw = have_solution ? st.mpc.solution->base_yaw : s.info_chassis_yaw;
+
+    // ── 4. 虚拟世界方位角（本工程 TF 底盘系）──
     s.yaw_big_azimuth = s.info_chassis_yaw + s.yaw_big_joint;
     s.yaw_small_azimuth = s.yaw_big_azimuth + s.yaw_small_joint;
 
@@ -276,7 +279,9 @@ void RobotControllerAdapter::stop() {
                 tp = takeover_pitch_;
             }
         }
-        // 回程目标：大 yaw 取与当前姿态最近的等效角，小 yaw / pitch 夹取到目标限位内
+        // 回程目标：大 yaw 取与当前姿态最近的等效关节角，小 yaw / pitch 夹取到目标限位内。
+        // 子模组大 yaw 目标为世界系方位角（psi_b = base_yaw + 关节角），这里用当前控制器
+        // 底盘反解 yaw 把目标关节角换算为世界系方位角后下发；小 yaw / pitch 仍为关节角。
         const double cb = current.yaw_big_joint;
         const double target_big = cb + std::remainder(tb - cb, 2.0 * M_PI);
         ts = std::clamp(ts, lim.smallYawMin, lim.smallYawMax);
@@ -288,7 +293,8 @@ void RobotControllerAdapter::stop() {
         for (int i = 0; i < kPoints; ++i) {
             const double u = (double)(i + 1) / (double)kPoints;
             const double w = u * u * (3.0 - 2.0 * u);   // smoothstep：起止速度为零
-            big[(size_t)i] = wrapToPi(cb + (target_big - cb) * w);
+            const double joint_world = cb + (target_big - cb) * w;
+            big[(size_t)i] = current.controller_base_yaw + joint_world;
             small[(size_t)i] = std::clamp(cs + (ts - cs) * w, lim.smallYawMin, lim.smallYawMax);
             pitch[(size_t)i] = std::clamp(cp + (tp - cp) * w, lim.pitchMin, lim.pitchMax);
         }

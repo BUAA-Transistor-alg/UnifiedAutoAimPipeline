@@ -80,14 +80,17 @@ void GimbalOutputForRollGimbal::convertToJoints(const RobotState& st,
     big_out.resize(n);
     small_out.resize(n);
     pitch_out.resize(n);
+    // 本工程世界系 → 子模组底盘反解 yaw 所在的世界系（大 yaw 世界系目标按子模组 base_yaw 换算）
+    const double world_offset = st.controller_base_yaw - st.info_chassis_yaw;
     for (size_t i = 0; i < n; ++i) {
-        // 世界虚拟方位角 → 相对底盘的关节角（大 yaw 连续角与虚拟总 yaw）
+        // 世界虚拟方位角 → 相对底盘的关节角（仅用于小 yaw / pitch 的精确链换算）
         const double theta_big_cont = big_azimuth[i] - st.info_chassis_yaw;
         const double phi = small_azimuth[i] - st.info_chassis_yaw;
         // roll 使用本帧控制器反馈的真实 roll 关节角（st.roll_joint），不使用固定配置值
         const JointAim j = virtualAimToJoints(phi, virtual_pitch[i], theta_big_cont, st.roll_joint);
-        // 大 yaw 逐点 wrap 到 [-π, π]（子模组按相邻最短角差展开多圈）；小 yaw / pitch 夹取到目标限位
-        big_out[i] = wrapToPi(theta_big_cont);
+        // 子模组语义：大 yaw 目标为世界系方位角（任意有限值，子模组按底盘 yaw 外推换算为
+        // 关节目标并自动补偿底盘旋转）；小 yaw / pitch 仍为关节角并夹取到目标限位。
+        big_out[i] = big_azimuth[i] + world_offset;
         small_out[i] = std::clamp(j.small_yaw, small_limit_min_, small_limit_max_);
         pitch_out[i] = std::clamp(j.pitch, pitch_limit_min_, pitch_limit_max_);
     }
@@ -125,11 +128,10 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
         if (big_seq.empty() || small_seq.empty() || pitch_seq.empty() || fire_seq.empty()) {
             throw std::logic_error("GimbalOutputForRollGimbal: 下发序列不能为空");
         }
-        // 大 yaw 累计转角不设限位；[-π, π] 只是子模组输入协议的单圈表示（子模组内部按相邻
-        // 最短角差展开多圈），每点必须先 wrap 到该区间。
+        // 大 yaw 目标为世界系方位角，子模组接受任意有限值（按相邻最短角差展开多圈）。
         for (double v : big_seq) {
-            if (!(v >= -M_PI && v <= M_PI)) {
-                throw std::logic_error("GimbalOutputForRollGimbal: 大 yaw 关节目标单圈表示超出 [-π, π]");
+            if (!std::isfinite(v)) {
+                throw std::logic_error("GimbalOutputForRollGimbal: 大 yaw 世界系目标含有非有限值");
             }
         }
         for (double v : small_seq) {
@@ -209,7 +211,8 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
         const bsy::BigSmallYawSplitter::Output sp =
             splitter_.split(aim_azimuth, dt_control_, st.yaw_small_azimuth, result.frame_timestamp);
 
-        // ── 逐点精确换算为关节目标（pitch 先全量生成，再按 pitch_seq_lead 截取）──
+        // ── 逐点换算：大 yaw 世界系方位角 + 小 yaw / pitch 关节目标（pitch 先全量生成，
+        //    再按 pitch_seq_lead 截取）──
         std::vector<double> virtual_pitch;
         virtual_pitch.reserve(seq.items.size());
         for (const auto& item : seq.items) virtual_pitch.push_back((double)item.pitch);
@@ -221,7 +224,7 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
         const std::vector<bool>   fire_out  = truncateKeepLast(fire_seq, fire_seq_lead_, false);
 
         // ── 哨兵扫描控制器：本帧有有效预测 → 复位“无目标”计时并退出扫描；
-        //    记录本帧下发序列首元素关节目标，供进入扫描前的保持段填充整条序列 ──
+        //    记录本帧下发序列首元素目标，供进入扫描前的保持段填充整条序列 ──
         sentry_.update(/*valid=*/true, result.frame_timestamp);
         last_valid_big_   = big_seq.front();
         last_valid_small_ = small_seq.front();
@@ -268,7 +271,7 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
             std::vector<double> big_seq, small_seq, pitch_seq;
             if (sentry_.scanning()) {
                 // 扫描段：哨兵生成世界虚拟方位角序列 + 虚拟 pitch 序列，经拆分器与
-                // RollGimbalKinematics 换算为三轴关节目标（等长）
+                // 运动学换算：大 yaw 目标为世界系方位角，小 yaw / pitch 为关节目标（等长）
                 std::vector<double> yaw_scan, pitch_scan;
                 sentry_.buildYawSequence(n, dt_control_, st.yaw_small_azimuth,
                                          result.frame_timestamp, yaw_scan);
@@ -286,10 +289,11 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
                 last_.soft_min = sp.soft_min;
                 last_.soft_max = sp.soft_max;
             } else {
-                // 保持段：用上一个有效输出序列的首元素关节目标填充整条序列；
-                // 从未有过有效输出时使用本帧实测关节
-                const double hold_big = wrapToPi(
-                    have_last_valid_ ? last_valid_big_ : st.yaw_big_joint);
+                // 保持段：用上一个有效输出序列的首元素目标填充整条序列；
+                // 从未有过有效输出时用本帧实测姿态换算的控制器世界系大 yaw 方位角
+                const double hold_big = have_last_valid_
+                                            ? last_valid_big_
+                                            : st.controller_base_yaw + st.yaw_big_joint;
                 const double hold_small = std::clamp(
                     have_last_valid_ ? last_valid_small_ : st.yaw_small_joint,
                     small_limit_min_, small_limit_max_);
@@ -310,8 +314,9 @@ void GimbalOutputForRollGimbal::update(const PipelineResult& result, tcs::RobotC
             send(sentry_.scanning() ? "scan" : "hold(sentry)",
                  big_seq, small_seq, pitch_seq, fire_scan);
         } else {
-            // 哨兵扫描关闭：保持当前关节（大 yaw wrap，小 yaw / pitch 夹取到目标限位）
-            const double hold_big = wrapToPi(st.yaw_big_joint);
+            // 哨兵扫描关闭：保持当前姿态（大 yaw 为控制器世界系当前方位角，小 yaw / pitch
+            // 夹取到目标限位）
+            const double hold_big = st.controller_base_yaw + st.yaw_big_joint;
             const double hold_small = std::clamp(st.yaw_small_joint, small_limit_min_, small_limit_max_);
             const double hold_pitch = std::clamp(st.pitch_joint, pitch_limit_min_, pitch_limit_max_);
             const std::vector<double> big_seq{hold_big};

@@ -1,19 +1,23 @@
 // GimbalOutputForRollGimbal.h — ROLL_GIMBAL 构型（大 yaw + 锁定 roll + 小 yaw + pitch）
 // 云台控制输出模式
 //
-// 控制器为子模组 tcrg::control::RobotController：一次 set() 下发大 yaw、小 yaw、pitch 三轴
-// 绝对关节角序列（点间隔 10 ms，较短轴保持末点）与拍摄控制（fire → shutter_release）。
+// 控制器为子模组 tcrg::control::RobotController：一次 set() 下发三轴目标序列（点间隔 10 ms，
+// 较短轴保持末点）与拍摄控制（fire → shutter_release）。按子模组当前语义：
+//   - **大 yaw 目标为世界系方位角** psi_b = base_yaw + 大 yaw 关节角（任意有限值），
+//     子模组按底盘 yaw 及其导数外推换算为关节目标，自动补偿底盘旋转；
+//   - 小 yaw、pitch 目标为关节角（小 yaw 相对 roll，pitch 为标定后关节角）。
 //
 // 目标换算链路：
 //   - 流水线解算给出的 item.yaw 是虚拟世界方位角 ψ_small*，item.pitch 是虚拟 pitch p_v；
 //   - 拆分器（bsy::BigSmallYawSplitter，参数取 roll_gimbal 分支）得到世界虚拟方位角序列
 //     ψ_big*(t) 与 ψ_small*(t)；
 //   - 逐点按 RollGimbalKinematics 精确换算：
-//       θ_big_cont = ψ_big* − chassis_yaw
-//       φ          = ψ_small* − chassis_yaw
+//       θ_big_cont = ψ_big* − info_chassis_yaw（仅用于小 yaw / pitch 的关节换算）
+//       φ          = ψ_small* − info_chassis_yaw
 //       j          = virtualAimToJoints(φ, p_v, θ_big_cont, roll_joint)
-//     下发 big = wrapToPi(θ_big_cont)（仅单圈表示；大 yaw 累计转角不设限位，子模组按
-//     相邻最短角差展开多圈）、small = clamp(j.small_yaw)、pitch = clamp(j.pitch)；
+//     下发 big = ψ_big* + (controller_base_yaw − info_chassis_yaw)（世界系方位角；把本工程
+//     世界系换算到子模组底盘反解 yaw 所在的世界系）、small = clamp(j.small_yaw)、
+//     pitch = clamp(j.pitch)；
 //   - 大 yaw / 小 yaw 序列长度 = 预测返回点数；pitch 序列先逐点生成，再按 pitch_seq_lead
 //     截取（truncateKeepLast）；fire 序列按 fire_seq_lead 截取。
 //
@@ -53,11 +57,11 @@ public:
     OutputMode type() const override { return OutputMode::GIMBAL_ROLL; }
     std::string getName() const override { return "GimbalRoll"; }
 
-    /// 本帧下发的关节目标序列与拆分器诊断（供测试/诊断使用）
+    /// 本帧下发的目标序列（大 yaw 世界系方位角 + 小 yaw/pitch 关节角）与拆分器诊断（供测试/诊断使用）
     struct LastOutput {
         cv::Vec3f predicted_point = cv::Vec3f(0, 0, 0);
         double predict_time = 0.0;
-        std::vector<double> big_yaw_seq;     // 下发的大 yaw 关节目标 θ_big（已 wrap 到 [-π, π]）
+        std::vector<double> big_yaw_seq;     // 下发的大 yaw 世界系方位角 psi_b（controller 世界系）
         std::vector<double> small_yaw_seq;   // 下发的小 yaw 关节目标 θ_small（已限幅）
         std::vector<double> pitch_seq;       // 下发的 pitch 关节目标（已限幅、已按 lead 截取）
         std::vector<bool>   fire_seq;        // 下发的快门序列（已按 lead 截取）
@@ -79,9 +83,9 @@ private:
     // 单对 (ref, pred) 的 fire 判定：角度差解缠绕后小于动态阈值
     static bool computeFire(double ref, double pred, double threshold);
 
-    // 把世界虚拟方位角序列（ψ_big*、ψ_small*）与虚拟 pitch 序列换算成关节目标：
-    // big = wrapToPi(ψ_big* − chassis_yaw)、small = clamp(j.small_yaw)、
-    // pitch = clamp(j.pitch)。三路输出与输入序列等长。
+    // 把世界虚拟方位角序列（ψ_big*、ψ_small*）与虚拟 pitch 序列换算成下发目标：
+    // big = ψ_big* + (controller_base_yaw − info_chassis_yaw)（世界系方位角）、
+    // small = clamp(j.small_yaw)、pitch = clamp(j.pitch)。三路输出与输入序列等长。
     void convertToJoints(const RobotState& st,
                          const std::vector<double>& big_azimuth,
                          const std::vector<double>& small_azimuth,
@@ -102,7 +106,7 @@ private:
     // fast_target 枪线判定用的时间轴参数：火控点 index 的开火时刻 =
     // extra_predict_time + (index+1)·dt_control（与返回点索引时间同一时间轴）
     double extra_predict_time_;
-    // 下发的目标限位（小 yaw / pitch 关节角；大 yaw 逐点 wrap 到 [-π, π]）
+    // 下发的目标限位（小 yaw / pitch 关节角；大 yaw 为世界系方位角，不设限位）
     double small_limit_min_;
     double small_limit_max_;
     double pitch_limit_min_;
@@ -121,10 +125,10 @@ private:
     sentry::SentryController sentry_;
     int    scan_seq_points_;   // 扫描/保持段序列长度 = 正常预测序列总点数
                                // (prediction_points-1)*interpolation_refine+1+exact_lead_points
-    // 上一个有效输出序列的首元素关节目标（进入扫描前的保持段用它填充整条序列；
-    // 从未有过有效输出时退化为本帧实测关节）
+    // 上一个有效输出序列的首元素目标（进入扫描前的保持段用它填充整条序列；
+    // 从未有过有效输出时退化为本帧实测姿态）
     bool   have_last_valid_ = false;
-    double last_valid_big_   = 0.0;   // 首元素大 yaw 关节目标（已 wrap）
+    double last_valid_big_   = 0.0;   // 首元素大 yaw 世界系方位角目标（controller 世界系）
     double last_valid_small_ = 0.0;   // 首元素小 yaw 关节目标（已限幅）
     double last_valid_pitch_ = 0.0;   // 首元素 pitch 关节目标（已限幅）
 };

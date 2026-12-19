@@ -6,8 +6,9 @@
 //
 // 检查项：
 //   1) 适配器与输出模式构造；仿真控制器发布首帧解算（solution 存在、ref/pred 序列非空）；
-//   2) 有效预测：大 yaw / 小 yaw 序列长度 = 预测返回点数；大 yaw 逐点在 [-π, π]；
-//      小 yaw / pitch 逐点在配置目标限位内；pitch 与 fire 按 lead 截取；
+//   2) 有效预测：大 yaw / 小 yaw 序列长度 = 预测返回点数；大 yaw 为有限的世界系方位角
+//      （子模组语义，不设旋转角限位）；小 yaw / pitch 为关节角且逐点在配置目标限位内；
+//      pitch 与 fire 按 lead 截取；
 //   3) 拆分器世界虚拟 θ_small 逐点在软限位内，split_diag 与 lastOutput 一致；
 //   4) 逐点运动学换算：由 θ_small 反推关节目标并与下发值比较；下发关节可复现虚拟指向；
 //   5) fire / shutter：状态门控、fire_seq_lead 截取、快门 = fire_out.front()、
@@ -197,7 +198,7 @@ int main() {
               tag + "：下发序列非空");
         bool big_ok = true, small_ok = true, pitch_ok = true;
         for (double v : lo.big_yaw_seq) {
-            big_ok = big_ok && v >= -M_PI - 1e-12 && v <= M_PI + 1e-12;
+            big_ok = big_ok && std::isfinite(v);
         }
         for (double v : lo.small_yaw_seq) {
             small_ok = small_ok && v >= lim.smallYawMin - 1e-12 && v <= lim.smallYawMax + 1e-12;
@@ -205,7 +206,7 @@ int main() {
         for (double v : lo.pitch_seq) {
             pitch_ok = pitch_ok && v >= lim.pitchMin - 1e-12 && v <= lim.pitchMax + 1e-12;
         }
-        check(big_ok, tag + "：大 yaw 关节目标逐点落在 [-π, π]");
+        check(big_ok, tag + "：大 yaw 世界系目标逐点为有限值（不限幅）");
         check(small_ok, tag + "：小 yaw 关节目标逐点落在配置目标限位内");
         check(pitch_ok, tag + "：pitch 关节目标逐点落在配置目标限位内");
     };
@@ -222,11 +223,11 @@ int main() {
                   sent.pitch_len == (int)lo.pitch_seq.size(),
               tag + "：ctx.rgr_sent 序列长度与 lastOutput 一致");
         checkNear(sent.big_yaw_front, lo.big_yaw_seq.front(), 1e-12,
-                  tag + "：ctx.rgr_sent.big_yaw_front = 首元素关节目标");
+                  tag + "：ctx.rgr_sent.big_yaw_front = 首元素大 yaw 世界系目标");
         checkNear(sent.small_yaw_front, lo.small_yaw_seq.front(), 1e-12,
-                  tag + "：ctx.rgr_sent.small_yaw_front = 首元素关节目标");
+                  tag + "：ctx.rgr_sent.small_yaw_front = 首元素小 yaw 关节目标");
         checkNear(sent.pitch_front, lo.pitch_seq.front(), 1e-12,
-                  tag + "：ctx.rgr_sent.pitch_front = 首元素关节目标");
+                  tag + "：ctx.rgr_sent.pitch_front = 首元素 pitch 关节目标");
         check(sent.fire_front == lo.fire_seq.front(),
               tag + "：ctx.rgr_sent.fire_front = fire_out.front()");
         check(ctx.fire_out == lo.fire_seq, tag + "：ctx.fire_out 与 lastOutput.fire_seq 一致");
@@ -292,29 +293,33 @@ int main() {
             const double theta_big_cont = phi - lo.theta_small_seq[i];
             const rgr::JointAim j =
                 rgr::virtualAimToJoints(phi, p_v, theta_big_cont, roll);
-            const double big = rgr::wrapToPi(theta_big_cont);
+            // 子模组语义：大 yaw 下发世界系方位角（controller 底盘反解 yaw 所在世界系）：
+            // psi_b = controller_base_yaw + theta_big（本工程世界系下 theta_big =
+            // theta_big_cont = big_azimuth - info_chassis_yaw）；小 yaw / pitch 为关节角。
+            const double big_world = theta_big_cont + st.controller_base_yaw;
             const double small = clampd(j.small_yaw, lim.smallYawMin, lim.smallYawMax);
             const double pitch = clampd(j.pitch, lim.pitchMin, lim.pitchMax);
             exp_pitch_full[i] = pitch;
-            if (std::fabs(lo.big_yaw_seq[i] - big) > 1e-9 ||
+            if (std::fabs(lo.big_yaw_seq[i] - big_world) > 1e-9 ||
                 std::fabs(lo.small_yaw_seq[i] - small) > 1e-9) {
                 kin_ok = false;
             }
-            // 未触发限幅时，下发关节应复现原虚拟指向
+            // 未触发限幅时，下发目标按子模组语义还原出的关节应复现原虚拟指向
             const bool unclamped = j.small_yaw >= lim.smallYawMin &&
                                    j.small_yaw <= lim.smallYawMax &&
                                    j.pitch >= lim.pitchMin && j.pitch <= lim.pitchMax;
             if (unclamped) {
+                const double big_joint = lo.big_yaw_seq[i] - st.controller_base_yaw;
                 const rgr::VirtualAim va =
-                    rgr::jointsToVirtualAim(lo.big_yaw_seq[i], lo.small_yaw_seq[i], j.pitch, roll);
+                    rgr::jointsToVirtualAim(big_joint, lo.small_yaw_seq[i], j.pitch, roll);
                 if (std::fabs(std::remainder(va.total_yaw_joint - phi, 2.0 * M_PI)) > 1e-9 ||
                     std::fabs(va.pitch - p_v) > 1e-9) {
                     aim_ok = false;
                 }
             }
         }
-        check(kin_ok, tag + "：逐点关节目标 = virtualAimToJoints 结果（含 wrap 与限幅）");
-        check(aim_ok, tag + "：未限幅点下发关节复现虚拟指向（总 yaw 与 pitch）");
+        check(kin_ok, tag + "：逐点目标 = 大 yaw 世界系方位角 + 小 yaw/pitch 关节换算结果（含限幅）");
+        check(aim_ok, tag + "：未限幅点下发目标复现虚拟指向（总 yaw 与 pitch）");
         bool pitch_match = true;
         for (size_t k = 0; k < lo.pitch_seq.size(); ++k) {
             const size_t idx = (n <= pitch_skip) ? (n - 1) : (k + pitch_skip);
@@ -487,7 +492,7 @@ int main() {
                 all_len_ok = false;
             }
             for (double v : lo.big_yaw_seq) {
-                if (!(v >= -M_PI && v <= M_PI)) all_len_ok = false;
+                if (!std::isfinite(v)) all_len_ok = false;
             }
             for (double th : lo.theta_small_seq) {
                 if (th < soft_min - 1e-9 || th > soft_max + 1e-9) all_soft_ok = false;
@@ -506,7 +511,9 @@ int main() {
                 const double theta_big_cont = phi - lo.theta_small_seq[i];
                 const rgr::JointAim j =
                     rgr::virtualAimToJoints(phi, p_v, theta_big_cont, roll);
-                if (std::fabs(lo.big_yaw_seq[i] - rgr::wrapToPi(theta_big_cont)) > 1e-9 ||
+                const double big_world =
+                    theta_big_cont + ctx.rgr_state.controller_base_yaw;
+                if (std::fabs(lo.big_yaw_seq[i] - big_world) > 1e-9 ||
                     std::fabs(lo.small_yaw_seq[i] -
                               clampd(j.small_yaw, lim.smallYawMin, lim.smallYawMax)) > 1e-9) {
                     all_kin_ok = false;
@@ -518,7 +525,7 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
         check(frames == 20, "移动目标阶段完成 20 帧连续 update");
-        check(all_len_ok, "移动目标：每帧大/小 yaw 长度 = N 且大 yaw 在 [-π, π]");
+        check(all_len_ok, "移动目标：每帧大/小 yaw 长度 = N 且大 yaw 世界系目标为有限值");
         check(all_soft_ok, "移动目标：每帧拆分器 θ_small 在软限位内");
         check(all_sent_ok, "移动目标：每帧 ctx.rgr_sent 与 split_diag 有效");
         check(all_kin_ok, "移动目标：每帧逐点关节换算与运动学一致");
@@ -594,7 +601,7 @@ int main() {
     // ════════════════════════════════════════════════════════════════════
     {
         const rgr::RobotState st_before = adapter.state();
-        const double expect_big = rgr::wrapToPi(st_before.yaw_big_joint);
+        const double expect_big = st_before.controller_base_yaw + st_before.yaw_big_joint;
         const double expect_small = clampd(st_before.yaw_small_joint, lim.smallYawMin, lim.smallYawMax);
         const double expect_pitch = clampd(st_before.pitch_joint, lim.pitchMin, lim.pitchMax);
 
@@ -622,13 +629,13 @@ int main() {
                       lo.pitch_seq.size() == 1 && lo.fire_seq.size() == 1,
                   "未开启哨兵：保持序列长度为 1");
             checkNear(lo.big_yaw_seq.front(), expect_big, 0.01,
-                      "未开启哨兵：大 yaw 保持当前关节（wrap 后）");
+                      "未开启哨兵：大 yaw 保持当前控制器世界系方位角");
             checkNear(lo.small_yaw_seq.front(), expect_small, 0.01,
                       "未开启哨兵：小 yaw 保持当前关节（限幅内）");
             checkNear(lo.pitch_seq.front(), expect_pitch, 0.01,
                       "未开启哨兵：pitch 保持当前关节（限幅内）");
-            check(lo.big_yaw_seq.front() >= -M_PI && lo.big_yaw_seq.front() <= M_PI,
-                  "未开启哨兵：保持大 yaw 落在 [-π, π]");
+            check(std::isfinite(lo.big_yaw_seq.front()),
+                  "未开启哨兵：保持大 yaw 为有限值");
             std::cout << "  [skip] 哨兵扫描未启用（common.sentry_controller.enabled = false）"
                       << std::endl;
         } else {
@@ -644,7 +651,7 @@ int main() {
             }
             check(rep_ok, "哨兵开启：保持段用上一有效帧首元素关节目标填充整条序列");
             checkNear(lo.big_yaw_seq.front(), last_valid_big, 1e-12,
-                      "哨兵开启：保持段首元素 = 上一有效帧首元素大 yaw 关节目标");
+                      "哨兵开启：保持段首元素 = 上一有效帧首元素大 yaw 世界系目标");
             checkNear(lo.small_yaw_seq.front(), last_valid_small, 1e-12,
                       "哨兵开启：保持段首元素 = 上一有效帧首元素小 yaw 关节目标");
             checkNear(lo.pitch_seq.front(), last_valid_pitch, 1e-12,
@@ -690,10 +697,13 @@ int main() {
                     const double p = slo.pitch_seq[(size_t)i];
                     const bool pitch_clamped = p <= lim.pitchMin + 1e-9 || p >= lim.pitchMax - 1e-9;
                     if (pitch_clamped) continue;
+                    // 大 yaw 世界系目标还原为关节角：theta_big = psi_b - controller_base_yaw
+                    const double big_joint =
+                        slo.big_yaw_seq[(size_t)i] - sctx.rgr_state.controller_base_yaw;
                     const rgr::VirtualAim va = rgr::jointsToVirtualAim(
-                        slo.big_yaw_seq[(size_t)i], slo.small_yaw_seq[(size_t)i], p, roll);
+                        big_joint, slo.small_yaw_seq[(size_t)i], p, roll);
                     const double delta =
-                        std::remainder(va.total_yaw_joint - slo.big_yaw_seq[(size_t)i], 2.0 * M_PI);
+                        std::remainder(va.total_yaw_joint - big_joint, 2.0 * M_PI);
                     if (std::fabs(delta - slo.theta_small_seq[(size_t)i]) > 1e-9) recon_ok = false;
                 }
                 check(recon_ok, tag + "：扫描段未限幅点下发关节复现拆分器 θ_small");
@@ -704,8 +714,8 @@ int main() {
                 std::chrono::duration<double>(4.0 * dt));
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             const auto scan1 = scan_check_frame("哨兵扫描次帧");
-            const bool yaw_moves = std::fabs(rgr::wrapToPi(
-                                        scan1.big_yaw_seq.front() - scan0.big_yaw_seq.front())) > 1e-4;
+            const bool yaw_moves = std::fabs(
+                                        scan1.big_yaw_seq.front() - scan0.big_yaw_seq.front()) > 1e-4;
             const bool pitch_moves = std::fabs(scan1.pitch_seq.front() - scan0.pitch_seq.front()) > 1e-5;
             check(yaw_moves || pitch_moves, "扫描段：连续两帧的扫描目标随时间变化");
         }

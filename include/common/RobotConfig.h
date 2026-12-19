@@ -409,8 +409,8 @@ public:
                 std::string deviceName;   // 现场设备共享内存名（子模组 start(device)，如 /bcl_serial_comm）
                 double dtControl;         // 目标序列间隔（秒），必须为 0.01（子模组固定 10 ms 点间隔）
                 // 目标限位（子模组 field_limits）：小 yaw / pitch 为标定后的关节角目标范围。
-                // 大 yaw 不设旋转角限位：输出每点按 [-π, π] 单圈表示（子模组输入协议要求，
-                // 内部按相邻最短角差展开多圈），累计转角与圈数不受限制。
+                // 大 yaw 目标为世界系方位角（psi_b = base_yaw + 大 yaw 关节角，子模组按底盘
+                // yaw 及其导数外推换算为关节目标），不设旋转角限位、可任意有限值。
                 struct TargetLimits {
                     double smallYawMin, smallYawMax;
                     double pitchMin, pitchMax;

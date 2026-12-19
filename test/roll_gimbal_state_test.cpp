@@ -138,6 +138,8 @@ tcrg::control::RobotController::State makeReportedState(const Setup& s, double r
         sol.velocity = {0.11, -0.22, 0.33};
         sol.torque = {0.1, 0.2, 0.3};
         sol.limit_flags = 0;
+        sol.base_yaw = 0.47;   // 子模组底盘反解 yaw（大 yaw 世界系目标换算基准）
+        sol.world_big_yaw = 0.47 + raw_big;
         for (int i = 0; i < 20; ++i) {
             sol.target_window[(size_t)i] = {10.0 + i, 0.01 * i, -0.1 + 0.001 * i};
             sol.predicted_angle[(size_t)i] = {20.0 + i, 0.02 * i, -0.2 + 0.002 * i};
@@ -196,6 +198,9 @@ int main() {
           "关节速度取 solution->velocity");
     check(near(rs.imu_euler_roll, s.imu_roll, 1e-9), "标定后 IMU roll 与构造一致", 1e-9,
           rs.imu_euler_roll, s.imu_roll);
+    check(near(rs.controller_base_yaw, 0.47, 1e-12),
+          "controller_base_yaw 取子模组 solution->base_yaw（世界系大 yaw 换算基准）", 1e-12,
+          rs.controller_base_yaw, 0.47);
     check(near(rs.yaw_big_azimuth, 0.5 + big, 1e-12) &&
               near(rs.yaw_small_azimuth, 0.5 + big + small, 1e-12),
           "虚拟世界方位角 = chassis_yaw + θ_big (+θ_small)");
@@ -241,6 +246,9 @@ int main() {
           "无解算时底盘反解 = 构造值", 1e-9, rs2.info_chassis_yaw, -0.4);
     check(rs2.pred_big_joint_seq.empty() && rs2.ref_small_azimuth_seq.empty(),
           "无解算时预测/参考序列为空");
+    check(near(rs2.controller_base_yaw, rs2.info_chassis_yaw, 1e-12),
+          "无解算时 controller_base_yaw 回退 info_chassis_yaw", 1e-12,
+          rs2.controller_base_yaw, rs2.info_chassis_yaw);
 
     // ── 4. 虚拟→实际关节换算与往返（与 adapter 使用同一头文件）──
     {

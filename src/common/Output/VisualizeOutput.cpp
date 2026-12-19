@@ -272,15 +272,13 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
         vis.big_small.yaw_big_azimuth   = rs.yaw_big_azimuth;
         vis.big_small.yaw_small_azimuth = rs.yaw_small_azimuth;
         vis.big_small.small_ref_over_limit = ctx.split_diag.over_limit;
-        // 参考首元素：rgr_sent 记录实际下发的首元素关节目标（大 yaw 已 wrap 到 [-π, π]，
-        // 子模组内部按相邻最短角差展开多圈、不限制累计转角），换算为连续的世界虚拟方位角：
-        // 先把 wrap 的大 yaw 目标还原到与当前连续大 yaw 关节角最近的同圈值，再加底盘 yaw。
-        // ψ_big* = chassis_yaw + θ_big*；ψ_small* = ψ_big* + θ_small*；未下发时回退当前方位角。
+        // 参考首元素：rgr_sent 记录实际下发的首元素目标。子模组当前语义下大 yaw 目标为
+        // **世界系方位角** psi_b（以其底盘反解 yaw controller_base_yaw 为基准），小 yaw 为
+        // 关节角。换算回本工程世界系：ψ_big* = psi_b - (controller_base_yaw - info_chassis_yaw)；
+        // ψ_small* = ψ_big* + θ_small*（关节角）；未下发时回退当前方位角。
         if (sent.valid) {
-            const double big_target_cont =
-                rs.yaw_big_joint +
-                std::remainder(sent.big_yaw_front - rs.yaw_big_joint, 2.0 * M_PI);
-            vis.big_small.big_ref_front = rs.info_chassis_yaw + big_target_cont;
+            vis.big_small.big_ref_front =
+                sent.big_yaw_front - (rs.controller_base_yaw - rs.info_chassis_yaw);
             vis.big_small.small_ref_front = vis.big_small.big_ref_front + sent.small_yaw_front;
         } else {
             vis.big_small.big_ref_front = rs.yaw_big_azimuth;

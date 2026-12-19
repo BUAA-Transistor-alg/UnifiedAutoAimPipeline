@@ -643,9 +643,9 @@ static void drawOverlay(cv::Mat& img,
                              << rgr_sent->small_len << "/" << rgr_sent->pitch_len;
             put(oss.str());
             oss.str(""); oss << std::fixed << std::setprecision(4)
-                             << "big*: " << rgr_sent->big_yaw_front
-                             << "  small*: " << rgr_sent->small_yaw_front
-                             << "  pitch*: " << rgr_sent->pitch_front;
+                             << "big_world*: " << rgr_sent->big_yaw_front
+                             << "  small_joint*: " << rgr_sent->small_yaw_front
+                             << "  pitch_joint*: " << rgr_sent->pitch_front;
             put(oss.str());
         } else {
             put("(no gimbal output this frame)");

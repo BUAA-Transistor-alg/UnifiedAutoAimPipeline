@@ -3,11 +3,13 @@
 //
 // 构型：chassis -> yaw_big(z) -> roll(y，机械锁定角 r) -> yaw_small(z) -> pitch(x) -> head。
 // 子模组接口要点（详见 sub_module/TorqueControllerForRollGimbal/include/RobotController.h）：
-//   - set_targets(big_yaw, small_yaw, pitch)：三轴绝对关节角序列，点间隔 10 ms；
-//     大 yaw 每点先按 [-π, π] 校验，再按相邻最短角差展开多圈；较短轴保持末点；
+//   - set_targets(big_yaw, small_yaw, pitch)：**大 yaw 为世界系方位角**
+//     psi_b = base_yaw + 大 yaw 关节角（任意有限值，子模组按底盘 yaw 及其导数外推换算为
+//     关节目标，自动补偿底盘旋转）；小 yaw 与 pitch 为关节角。点间隔 10 ms，较短轴保持末点；
 //   - 状态：raw.mcu（原始 4 轴角度/速度/力矩/温度，顺序 big、roll、small、pitch）、
 //     raw.imu（标定前头部 IMU 欧拉角/陀螺）、raw.mpc（MpcSnapshot：solution.angle 为
-//     解算用三轴关节角，predicted_angle/target_window 为未来 10..200 ms 的三轴关节角）；
+//     解算用三轴关节角；solution->base_yaw 为子模组反解底盘世界系 yaw；predicted_angle/
+//     target_window 为未来 10..200 ms 的三轴关节角）；
 //   - 拍摄控制：set_capture_control(shutter_release, lens_heater_enable)（流水线 fire → 快门）；
 //   - roll 已机械锁定，子模组在所有写入路径将 roll 设为纯力矩 0 N·m。
 //
@@ -21,9 +23,13 @@
 //      链 B(q) = Rz(θ_big)·Ry(r)·Rz(θ_small)·Rx(q_pitch)（r = 真实 roll 角）；底盘姿态
 //      R0 = R_imu·B(q)^T，分解为 ZXY 欧拉角作为 chassis_yaw/pitch/roll（构造上保证树头部
 //      姿态 = 标定 IMU 姿态）；
-//   4) 世界方位角按虚拟纯 yaw 链定义：ψ_big = chassis_yaw + θ_big，
-//      ψ_small = chassis_yaw + θ_big + θ_small（拆分器/可视化/火控用；输出目标换算经
-//      RollGimbalKinematics 精确考虑锁定 roll）。
+//   4) 本工程世界方位角按虚拟纯 yaw 链定义：ψ_big = info_chassis_yaw + θ_big，
+//      ψ_small = info_chassis_yaw + θ_big + θ_small（拆分器/可视化/火控用；输出目标换算经
+//      RollGimbalKinematics 精确考虑 roll）。
+//   5) 子模组对“世界系大 yaw 目标”的换算基准是它自己的底盘反解 yaw（solution->base_yaw，
+//      滤波后、吸收后的值）；本工程 TF 的底盘 yaw（info_chassis_yaw）由标定 IMU + 报告
+//      关节（含真实 roll）反解。两者定义差 delta = controller_base_yaw - info_chassis_yaw；
+//      下发大 yaw 世界系目标时加 delta，换算回本工程世界系即一致。
 //   ExtraInputInfo 复用 big_small 包（single 包保持 NaN）；未使用的语义不混用。
 #ifndef RGR_ROBOT_STATE_FOR_ROLL_GIMBAL_H
 #define RGR_ROBOT_STATE_FOR_ROLL_GIMBAL_H
@@ -47,6 +53,9 @@ struct RobotState {
 
     // 底盘姿态（ZXY 欧拉角，与 ExtraInputInfo / 变换树同一约定）
     double info_chassis_yaw = 0.0, info_chassis_pitch = 0.0, info_chassis_roll = 0.0;
+    // 子模组反解底盘世界系 yaw（多圈连续，solution->base_yaw；无解算时回退 info_chassis_yaw）：
+    // 子模组把大 yaw 世界系目标 psi_b 换算为关节目标时以它为基准。
+    double controller_base_yaw = 0.0;
     // 底盘世界坐标（米）：子模组无平动观测量，恒为 0（世界原点取在底盘上）
     double chassis_x = 0.0, chassis_y = 0.0, chassis_z = 0.0;
 

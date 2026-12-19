@@ -155,8 +155,9 @@ common:
     # 子模组：TorqueControllerForRollGimbal（tcrg::control::RobotController）。
     # 几何取值 = 子模组 python/params.py 的 JOINT_OFFSETS（大 yaw、roll、小 yaw、pitch 关节
     # 依次相对父连杆的固定偏移）与 field_calibration.hpp 的 kCalibratedRoll；目标限位 =
-    # 子模组 field_limits 的小 yaw / pitch 标定范围。大 yaw 不设旋转角限位：输出每点按
-    # [-π, π] 单圈表示（子模组输入协议要求，内部按相邻最短角差展开多圈），累计转角不限。
+    # 子模组 field_limits 的小 yaw / pitch 标定范围。大 yaw 目标为世界系方位角
+    # （psi_b = base_yaw + 大 yaw 关节角，任意有限值；子模组按底盘 yaw 及其导数外推换算为
+    # 关节目标并自动补偿底盘旋转），不设旋转角限位；小 yaw、pitch 目标仍为关节角。
     # ⚠ 大 yaw 与小 yaw 都会实际出力；roll 已机械锁定，子模组在所有写入路径把 roll 设为
     #   纯力矩 0 N·m；本工程 tf 的 roll 节点角每帧使用控制器反馈的真实 roll 关节角
     #   （ExtraInputInfo.big_small.roll_angle），不使用配置固定值；roll_locked_angle 只作为
