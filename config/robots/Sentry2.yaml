@@ -81,7 +81,7 @@ common:
                                    # （rad，> 0，防止下发序列把枪线甩出过远）
     pitch_scan_min: -0.40         # 扫描 pitch 下界（rad）；须落在 roll_gimbal pitch 行程内
     pitch_scan_max: 0.13          # 扫描 pitch 上界（rad；须 > pitch_scan_min 且在行程内，
-                                  # 两侧为 roll 关节换算留出余量；行程 = [-0.4256, 0.1530]）
+                                  # 两侧为 roll 关节换算留出余量；行程 = [-0.54, 0.24]）
     pitch_scan_rise_time_sec: 0.3  # pitch 由下界线性升到上界的时间（秒，> 0）
     pitch_scan_fall_time_sec: 0.3  # pitch 由上界线性回落到下界的时间（秒，> 0）
                                    # 锯齿波周期 = 上升 + 回落 = 1.0 s（示例）
@@ -198,8 +198,8 @@ common:
         target_limits:                  # 小 yaw / pitch 标定目标范围（大 yaw 不限幅）
           small_yaw_min: -0.9822
           small_yaw_max: 0.9346
-          pitch_min: -0.4256
-          pitch_max: 0.1530
+          pitch_min: -0.54
+          pitch_max: 0.24
 
       # ── 小 yaw 关节行程与回中目标（rad）：**仅拆分器使用**，须落在目标限位内 ──
       joints:

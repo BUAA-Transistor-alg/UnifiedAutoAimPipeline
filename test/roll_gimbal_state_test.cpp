@@ -172,8 +172,8 @@ int main() {
           tcrg::device::kCalibratedRoll);
     check(near(rg.robotController.targetLimits.smallYawMin, -0.9822, 1e-12) &&
               near(rg.robotController.targetLimits.smallYawMax, 0.9346, 1e-12) &&
-              near(rg.robotController.targetLimits.pitchMin, -0.4256, 1e-12) &&
-              near(rg.robotController.targetLimits.pitchMax, 0.1530, 1e-12),
+              near(rg.robotController.targetLimits.pitchMin, -0.54, 1e-12) &&
+              near(rg.robotController.targetLimits.pitchMax, 0.24, 1e-12),
           "target_limits 与子模组 field_limits 一致");
     check(near(rg.tf.bigYawOffsetZ, 0.115, 1e-6) && near(rg.tf.rollOffsetY, 0.09, 1e-6) &&
               near(rg.tf.rollOffsetZ, 0.039, 1e-6) && near(rg.tf.smallYawOffsetZ, 0.0521, 1e-6) &&
