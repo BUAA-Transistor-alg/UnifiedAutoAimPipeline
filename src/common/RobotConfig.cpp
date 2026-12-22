@@ -1041,6 +1041,12 @@ RobotConfig RobotConfig::load(const std::string& yamlPath) {
         requireScalar<double>(sel, "fast_angular_velocity_lower", "armor.target_selection");
     cfg.armor.targetSelection.fastAngularVelocityUpper =
         requireScalar<double>(sel, "fast_angular_velocity_upper", "armor.target_selection");
+    cfg.armor.targetSelection.plateSelectionTimeBiasS =
+        requireScalar<double>(sel, "plate_selection_time_bias_s", "armor.target_selection");
+    if (!std::isfinite(cfg.armor.targetSelection.plateSelectionTimeBiasS)) {
+        throw std::runtime_error(
+            "RobotConfig: armor.target_selection.plate_selection_time_bias_s 必须为有限数值");
+    }
     if (cfg.armor.targetSelection.stage5StickPriorityM < 0.0 ||
         cfg.armor.targetSelection.slowAngularVelocityLower < 0.0 ||
         cfg.armor.targetSelection.slowAngularVelocityUpper <=

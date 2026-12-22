@@ -22,6 +22,10 @@ int workerGimbalIndex(std::atomic<int>& next) {
 
 // 在单个实际计算点解出的全部目标点结果中选出实际使用的目标（Armor 类来源）：
 //   - NEAREST：预测点距离当前 muzzle 原点最近。
+//   - 时间偏置 selection_time_bias_s（仅非快目标且慢目标锁存为 false 时由调用方
+//     传入配置值，其余情况传 0）：muzzle 最近判定的候选位置改用预测函数在
+//     c.predict_time + selection_time_bias_s 时刻给出的该装甲板位置；中心瞄准夹角
+//     仍由调用方按 c.predict_time 计算。偏置为 0 时直接使用 c.predicted_point。
 // （PowerRune 来源不再走本函数：改用 PredictedPointSelector 决策器，见 predictImpl。）
 // predictor.masked_indices 中索引对应的瞄准点（目标）不参与选择。
 // 需求3（角速度可用的 Armor 目标且本帧非 fast_target）：center_aim_angles 非空时
@@ -39,12 +43,23 @@ PredictedBallisticSolver::Result selectTargetResult(
     const cv::Vec3f& muzzle_origin,
     const SequencePredictor::Predictor& predictor,
     int sticky_index, double stick_delta,
-    const std::vector<double>* center_aim_angles) {
+    const std::vector<double>* center_aim_angles,
+    double selection_time_bias_s) {
     PredictedBallisticSolver::Result best;
     if (candidates.empty()) return best;
 
     auto criterionOf = [&](const PredictedBallisticSolver::Result& c) {
-        return (double)cv::norm(muzzle_origin - c.predicted_point);   // muzzle 距离
+        cv::Vec3f aim = c.predicted_point;
+        if (selection_time_bias_s != 0.0) {
+            // 对候选自己的预测命中时刻加时间偏置，再取该装甲板在偏置后时刻的预测位置
+            const PredictedBallisticSolver::PredictorResult pr =
+                predictor.function(c.predict_time + selection_time_bias_s);
+            const int j = c.target_index;
+            CV_Assert(j >= 0 && j < static_cast<int>(pr.second.size()));
+            const cv::Point3f& p = pr.second[(size_t)j];
+            aim = cv::Vec3f(p.x, p.y, p.z);
+        }
+        return (double)cv::norm(muzzle_origin - aim);   // muzzle 距离
     };
 
     // 候选（未被屏蔽）下标集合：屏蔽点在做弹道解算时已跳过并以占位符返回
@@ -131,7 +146,9 @@ SequencePredictor::SequencePredictor(std::shared_ptr<SelfMotionState> self_motio
       // fast_target 火控几何参数：每块板旋转容差角 = max(下限, fire_angle_length / 该板半径)
       fire_angle_length_(RobotConfig::instance().common.predictSequence.fireAngleLength),
       min_rotation_tolerance_angle_(
-          RobotConfig::instance().common.predictSequence.minRotationToleranceAngle) {
+          RobotConfig::instance().common.predictSequence.minRotationToleranceAngle),
+      plate_selection_time_bias_s_(
+          RobotConfig::instance().armor.targetSelection.plateSelectionTimeBiasS) {
     if (!self_motion_) {
         throw std::invalid_argument("SequencePredictor: SelfMotionState 指针为空");
     }
@@ -747,6 +764,13 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
         }
     }
     const bool angle_filter_enabled = armor_omega && !fast_target;
+    // 装甲板选择时间偏置：仅非快目标帧且慢目标锁存为 false 时使用配置值；慢目标帧与
+    // 快目标帧均不使用（快目标帧不做逐点 muzzle 最近选择，慢目标帧保持自身滞回策略）。
+    // selectTargetResult 内部对候选的 muzzle 距离判据改用
+    // predictor.function(c.predict_time + 本值) 给出的装甲板位置；中心瞄准夹角仍按
+    // c.predict_time 计算。偏置为 0 时不调用预测函数，沿用解算结果自带的 predicted_point。
+    const double selection_time_bias =
+        (!fast_target && !slow_target) ? plate_selection_time_bias_s_ : 0.0;
     std::vector<PredictedBallisticSolver::Result> solved((size_t)U);
     int sticky_index = aim_stick_enabled ? state_.last_first_target_index : -1;
     if (fast_target) {
@@ -806,7 +830,7 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
             candidates_all[(size_t)u], muzzle_origin_u, predictor,
             aim_stick_enabled ? sticky_index : -1,
             aim_stick_enabled ? aim_stick_delta : 0.0,
-            angles_ptr);
+            angles_ptr, selection_time_bias);
         if (aim_stick_enabled) {
             sticky_index = (solved[(size_t)u].target_index >= 0)
                                ? solved[(size_t)u].target_index

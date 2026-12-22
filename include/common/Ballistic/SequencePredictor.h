@@ -22,6 +22,11 @@
 // 粘滞上一次目标，不再简单取高度最低点），并在每个实际计算点的求解结果之间选出
 // 该点使用的目标（masked_indices 中索引对应的瞄准点不参与选择：解算阶段即跳过、
 // 以占位符返回）。
+// 装甲板选择时间偏置（config armor.target_selection.plate_selection_time_bias_s，
+// 可正可负，0 = 不偏移）：仅在本帧为非快目标且慢目标锁存为 false 时，Armor 类
+// 目标的 muzzle 最近判定改用候选装甲板在 c.predict_time + 时间偏置 时刻的预测
+// 位置；|中心瞄准夹角| ≤ π/2 的筛选仍按 c.predict_time 计算。慢目标锁存为 true
+// 或快目标帧不应用该偏置。
 // 慢目标判定（施密特触发器）
 // 同样在 predict() 内完成（依据 Predictor::target_omega 及其可用标志
 // omega_valid），不再由 Armor 流水线下发。predict() 维护自身跨帧状态 State
@@ -37,7 +42,9 @@
 // 中心连线上（近侧、正对射手），夹角对时间的导数 = 目标角速度 ω。
 //   - 非 fast_target：目标选择优先排除 |中心瞄准夹角| > π/2 的瞄准点（该指标
 //     优先于其它指标，含慢目标粘滞）：先只在剩余瞄准点中按原策略（NEAREST +
-//     慢目标粘滞）选，一个都不剩时才退回全部瞄准点；
+//     慢目标粘滞）选，一个都不剩时才退回全部瞄准点；慢目标锁存为 false 时，
+//     NEAREST 的距离判据使用 装甲板在 c.predict_time + plate_selection_time_bias_s
+//     时刻的预测位置（夹角筛选与慢目标粘滞不受该偏置影响）；
 //   - fast_target（第二对施密特阈值 armor.target_selection.fast_angular_velocity_
 //     lower/upper，均高于慢目标上阈值；|ω| > upper 置位、< lower 复位、之间保持）：
 //     高速自旋目标的装甲板相位预测误差大，因此不再瞄准“板本身”，而是瞄准**对齐位置**：
@@ -209,10 +216,10 @@ public:
         // ══════════════════ fast_target（快目标）元数据 ══════════════════
         // 判定：Armor 类目标 + 角速度可用（omega_valid）时按 |ω| 做第二对施密特触发
         // （armor.target_selection.fast_angular_velocity_lower/upper，均高于慢目标阈值）。
-        // fast_target == true 时本帧的返回序列**整体**被替换为一次新的单点解算
-        // （对“角速度与中心瞄准夹角异号、|中心瞄准夹角| 最小”的那块板，用该点的
-        //  总预测时间 + |中心瞄准夹角|/|ω| 做单次解算，见 predictImpl），因此全部
-        // item 的瞄准点/云台角相同；下列字段供云台输出模式在火控数组上追加
+        // fast_target == true 时本帧每个精确解算点的瞄准点改为对应装甲板位于
+        // 目标中心到 yaw 轴旋转中心连线上的位置，再按各装甲板实际中心瞄准夹角
+        // 选择该点使用的装甲板与连线位置（见 predictImpl），因此全部 item 的
+        // target_index 为合成值；下列字段供云台输出模式在火控数组上追加
         // “有目标在枪线上”判定（匀速旋转模型，见 fastGunLineOk）。
         // fast_target == false（含非 Armor、角速度不可用、新解算失败）时以下字段无效。
         bool   fast_target = false;
@@ -222,8 +229,7 @@ public:
                                         // 仍打得到）
         double fast_ref_time = 0.0;     // 参考时刻 t_ref（秒，相对本次 predict() 调用时刻）
                                         // = 序列第一个精确点的总预测时间 − 预测器快照延迟
-                                        // （predictor_age；该点是本次瞄准方向，其预测时刻即
-                                        //  弹丸到达所瞄对齐位置的时刻）
+                                        // （predictor_age）
         int    fast_ref_plate = -1;     // 参考板索引（第一个精确点选中的真板，预测函数返回
                                         // 列表下标；item.target_index 一律为合成值）
         double fast_ref_center_aim_angle = 0.0;  // 参考板在 t_ref 时刻的**实际**中心瞄准夹角
@@ -241,7 +247,8 @@ public:
                                                   // 与选板所用容差是同一份
     };
 
-    /// 构造时创建内部 GimbalSolver，序列/弹道/偏置参数从 RobotConfig common 段读取。
+    /// 构造时创建内部 GimbalSolver：序列/弹道/偏置参数从 RobotConfig common 段读取，
+    /// 目标选取阈值与装甲板选择时间偏置从 armor.target_selection 段读取。
     /// self_motion：自身运动状态提供器（非空）；弹道解算在各预测点对应的发射时刻
     /// 通过它查询自身位置/速度（未来位置轨迹 / 未来速度轨迹）。
     explicit SequencePredictor(std::shared_ptr<SelfMotionState> self_motion);
@@ -257,9 +264,11 @@ public:
     /// 预测函数列表中全部目标点的结果，predict() 在每个实际计算点的结果之间
     /// 选出该点实际使用的目标（predictor.masked_indices 中索引对应的瞄准点不参与
     /// 选择），并在来源切换时重置自身跨帧状态 State 与 PowerRune 决策器。
-    /// 选择规则按来源区分：Armor 类取离 muzzle 最近者（NEAREST）；PowerRune 交给
-    /// PredictedPointSelector（状态机候选 + 粘滞上一次目标，否则取高度最低者），
-    /// 且其“临时丢失”候选会在弹道解算前解除屏蔽（见 preUpdateCandidateIndices）。
+    /// 选择规则按来源区分：Armor 类取离 muzzle 最近者（NEAREST；非快目标且慢目标
+    /// 锁存为 false 时，距离判据使用候选装甲板在 c.predict_time + 配置时间偏置 时刻的
+    /// 预测位置）；PowerRune 交给 PredictedPointSelector（状态机候选 + 粘滞上一次目标，
+    /// 否则取高度最低者），且其“临时丢失”候选会在弹道解算前解除屏蔽
+    /// （见 preUpdateCandidateIndices）。
     /// 全被屏蔽（屏蔽后无任何瞄准点可选）时自动转为调用 invalidate() 并返回
     /// 无效结果。
     ///
@@ -398,6 +407,10 @@ private:
     // 每块板的旋转容差角 = max(下限, fire_angle_length_ / 该板 xy 旋转半径)。
     double fire_angle_length_;
     double min_rotation_tolerance_angle_;
+    // 装甲板选择时间偏置（秒，可正可负；构造时从 RobotConfig armor.target_selection
+    // 读取）：仅在本帧为非快目标且慢目标锁存为 false 时用于 muzzle 最近判定的
+    // 预测位置时刻（c.predict_time + 本值）；0 表示沿用解算结果自带的 predicted_point。
+    double plate_selection_time_bias_s_;
 
     // 自身跨帧状态（predict() 内部维护）：当 target_predictor 来源（PredictorSource）
     // 切换或 invalidate() 时整体重置（随“总目标”切换失效）。

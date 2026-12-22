@@ -287,16 +287,23 @@ armor:
   #     恰为 0 也按正常阈值判定（判定为慢目标）。
   #   快目标施密特触发器（fast_angular_velocity_lower/upper，rad/s；须
   #     slow_angular_velocity_upper < lower < upper）：|ω| 高于 upper 判定为
-  #     fast_target——整条预测序列改为对“即将与枪线对齐的那块装甲板”做单点解算
-  #     （对齐时刻 = 该点总预测时间 + |中心瞄准夹角|/|ω|），并在火控数组上额外
-  #     按匀速旋转模型判定“是否有板在枪线上”，两个条件同时满足才开火；低于 lower
-  #     退出 fast_target，介于两者保持上一帧判定。角速度不可用的目标不判定。
+  #     fast_target——每个精确解算点改为瞄准各装甲板位于目标中心到 yaw 轴旋转
+  #     中心连线上的位置，再按各装甲板实际中心瞄准夹角选择装甲板（与 ω 异号
+  #     正在靠近枪线，或同号但 |夹角| 在旋转容差角内）；火控数组上额外按匀速
+  #     旋转模型判定“是否有装甲板在枪线上”，再结合 MPC 轨迹误差等条件决定开火；
+  #     低于 lower 退出 fast_target，介于两者保持上一帧判定。角速度不可用的目标
+  #     不判定。
+  #   装甲板选择时间偏置（plate_selection_time_bias_s，秒，可正可负，0 = 不偏移）：
+  #     仅在本帧为非快目标且慢目标锁存为 false 时生效；候选装甲板用于 muzzle 原点
+  #     距离最小判定的位置取预测函数在 c.predict_time + 本值 时刻的装甲板位置
+  #     （|中心瞄准夹角| ≤ π/2 的筛选仍按 c.predict_time 计算）。
   target_selection:
     stage5_stick_priority_m: 0.5
     slow_angular_velocity_lower: 0.5
     slow_angular_velocity_upper: 1.0
     fast_angular_velocity_lower: 2.0
     fast_angular_velocity_upper: 3.0
+    plate_selection_time_bias_s: 0.0  # 秒；可正可负，0 = 不偏移
 
   # ── 自适应 ROI（armor.roi）──
   # 远距离装甲板在整幅画面里只有十几个像素，整幅缩放到网络输入后关键点精度不足；

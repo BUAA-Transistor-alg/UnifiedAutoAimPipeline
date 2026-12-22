@@ -17,6 +17,9 @@
 //      非 fast_target 帧恒 true（不做门控）；
 //   6) 修订：选板必须把**角度容差**算进去——“刚过枪线”（夹角与 ω 同号但 |夹角| 已在
 //      该板容差内）同样可打；测试用掩膜只留两块板并扫描相位构造该局面校验。
+//   7) 装甲板选择时间偏置（非快目标且慢目标锁存为 false）：按 c.predict_time + 偏置
+//      时刻的预测位置取 muzzle 最近者；零偏置与无偏置行为一致，慢目标帧与快目标
+//      帧不使用该偏置。
 //   另外覆盖：普通四装甲（4 块 90°）、前哨站（3 块 120°）、各板半径不同、**目标平动**
 //   （验证中心平动被计入对齐位置）、大小 yaw 构型（配置 mode = big_small 时才跑该段）、
 //   慢目标帧回归（逐点解算 + |夹角|>π/2 优先排除）。
@@ -143,6 +146,47 @@ int identifyPlate(const Target& tgt, double t_pred, const cv::Vec3f& aim,
         return j;
     }
     return -1;
+}
+
+// 给定预测时刻与 muzzle 原点，返回离 muzzle 最近的装甲板索引及与次近者的距离差；
+// 用于独立复算“muzzle 最近”选板结果（距离差用于跳过两块装甲板近乎等距的边界相位）。
+struct NearestPlate {
+    int    index = -1;
+    double gap = 0.0;
+};
+// front_only 为 true 时先按中心瞄准夹角筛选：只保留 t_filter 时刻 |夹角| ≤ π/2 的
+// 装甲板（与 SequencePredictor 的夹角筛选一致；距离仍按 t_pred 时刻的位置计算）。
+NearestPlate nearestPlateAt(const Target& tgt, double t_pred, const cv::Vec3f& muzzle,
+                            bool front_only = false, double t_filter = 0.0,
+                            const cv::Vec3f& yaw_origin = cv::Vec3f()) {
+    const PredictedBallisticSolver::PredictorResult pr = tgt.at(t_pred);
+    PredictedBallisticSolver::PredictorResult ref = pr;
+    if (front_only) ref = tgt.at(t_filter);
+    const cv::Vec3f ref_center(ref.first.x, ref.first.y, ref.first.z);
+    double best = std::numeric_limits<double>::infinity();
+    double second = std::numeric_limits<double>::infinity();
+    int best_index = -1;
+    for (int j = 0; j < (int)pr.second.size(); ++j) {
+        if (front_only) {
+            const cv::Point3f& q = ref.second[(size_t)j];
+            if (std::fabs(ang(ref_center, cv::Vec3f(q.x, q.y, q.z), yaw_origin)) > M_PI / 2.0) {
+                continue;
+            }
+        }
+        const cv::Point3f& p = pr.second[(size_t)j];
+        const cv::Vec3d d((double)p.x - (double)muzzle[0],
+                          (double)p.y - (double)muzzle[1],
+                          (double)p.z - (double)muzzle[2]);
+        const double dist = cv::norm(d);
+        if (dist < best) {
+            second = best;
+            best = dist;
+            best_index = j;
+        } else if (dist < second) {
+            second = dist;
+        }
+    }
+    return {best_index, second - best};
 }
 
 // ── 一次快目标帧的完整校验 ──
@@ -505,6 +549,163 @@ int main() {
             if (violated) break;
         }
         check(!violated, "非 fast：优先不考虑 |中心瞄准夹角| > π/2 的瞄准点");
+    }
+
+    // ── 装甲板选择时间偏置（仅非快目标且慢目标锁存为 false 时生效）──
+    std::printf("\n[选择时间偏置] 非快且非慢目标（ω 介于 slow upper 与 fast lower 之间）\n");
+    {
+        RobotConfig& mutableCfg = RobotConfig::instance();
+        const double savedBias = mutableCfg.armor.targetSelection.plateSelectionTimeBiasS;
+        const double midW = 0.5 * (slow_hi + fast_lo);
+        const double bias = (M_PI / 2.0) / midW;   // 偏置后目标旋转 90°（四装甲板）
+        mutableCfg.armor.targetSelection.plateSelectionTimeBiasS = 0.0;
+        SequencePredictor spZero(std::make_shared<SelfMotionState>());
+        mutableCfg.armor.targetSelection.plateSelectionTimeBiasS = bias;
+        SequencePredictor spPlus(std::make_shared<SelfMotionState>());
+        mutableCfg.armor.targetSelection.plateSelectionTimeBiasS = -bias;
+        SequencePredictor spMinus(std::make_shared<SelfMotionState>());
+        const double slowW = 0.5 * slow_lo;
+        const double slowBias = (M_PI / 2.0) / slowW;   // 慢目标测试用：偏置后同样旋转 90°
+        mutableCfg.armor.targetSelection.plateSelectionTimeBiasS = slowBias;
+        SequencePredictor spSlowPlus(std::make_shared<SelfMotionState>());
+        mutableCfg.armor.targetSelection.plateSelectionTimeBiasS = savedBias;
+
+        auto predictWith = [&](SequencePredictor& spx, const SequencePredictor::Predictor& p) {
+            if (mode == YawMode::SINGLE) {
+                return spx.predict(st, p, kNow, st.mcu.bullet_velocity);
+            }
+            return spx.predict(bst, p, kNow, bst.bullet_velocity);
+        };
+
+        const double gapMin = 0.05;
+        const int kProbes = 16;
+        int zeroChecked = 0, plusChecked = 0, minusChecked = 0;
+        int zeroBad = 0, plusBad = 0, minusBad = 0;
+        bool plusFlip = false, minusFlip = false;
+        for (int probe = 0; probe < kProbes; ++probe) {
+            Target t = tgt4;
+            t.radius = {0.25, 0.25, 0.25, 0.25};
+            t.dz     = {0.0, 0.0, 0.0, 0.0};
+            t.omega  = midW;
+            t.phase0 = (double)probe * (2.0 * M_PI / (double)kProbes);
+            const SequencePredictor::Predictor p = makePredictor(t, midW, true, kNow);
+            const SequencePredictor::Result r0 = predictWith(spZero, p);
+            const SequencePredictor::Result rp = predictWith(spPlus, p);
+            const SequencePredictor::Result rm = predictWith(spMinus, p);
+            if (!r0.valid || !rp.valid || !rm.valid ||
+                r0.fast_target || rp.fast_target || rm.fast_target) continue;
+            const SequencePredictor::Item& i0 = r0.items.front();
+            const SequencePredictor::Item& ip = rp.items.front();
+            const SequencePredictor::Item& im = rm.items.front();
+            const NearestPlate n0 = nearestPlateAt(t, i0.predict_time,
+                                                   spZero.gimbal()->muzzleWorldOrigin(),
+                                                   true, i0.predict_time, r0.yaw_world_origin);
+            const NearestPlate np = nearestPlateAt(t, ip.predict_time + bias,
+                                                   spPlus.gimbal()->muzzleWorldOrigin(),
+                                                   true, ip.predict_time, rp.yaw_world_origin);
+            const NearestPlate nm = nearestPlateAt(t, im.predict_time - bias,
+                                                   spMinus.gimbal()->muzzleWorldOrigin(),
+                                                   true, im.predict_time, rm.yaw_world_origin);
+            if (n0.gap > gapMin) {
+                ++zeroChecked;
+                if (i0.target_index != n0.index) ++zeroBad;
+            }
+            if (np.gap > gapMin) {
+                ++plusChecked;
+                if (ip.target_index != np.index) {
+                    ++plusBad;
+                    std::printf("      正偏置 probe=%d：选中 %d，按 +bias 位置期望 %d（gap=%.3f）\n",
+                                probe, ip.target_index, np.index, np.gap);
+                }
+            }
+            if (nm.gap > gapMin) {
+                ++minusChecked;
+                if (im.target_index != nm.index) {
+                    ++minusBad;
+                    std::printf("      负偏置 probe=%d：选中 %d，按 -bias 位置期望 %d（gap=%.3f）\n",
+                                probe, im.target_index, nm.index, nm.gap);
+                }
+            }
+            if (n0.gap > gapMin && np.gap > gapMin && n0.index != np.index &&
+                i0.target_index != ip.target_index) plusFlip = true;
+            if (n0.gap > gapMin && nm.gap > gapMin && n0.index != nm.index &&
+                i0.target_index != im.target_index) minusFlip = true;
+        }
+        std::printf("      零偏置复算 %d 帧、正偏置复算 %d 帧、负偏置复算 %d 帧\n",
+                    zeroChecked, plusChecked, minusChecked);
+        check(zeroChecked > 0 && zeroBad == 0,
+              "偏置 0：仍按 c.predict_time 时刻的 muzzle 最近位置选择装甲板");
+        check(plusChecked > 0 && plusBad == 0,
+              "正偏置：按 c.predict_time + 偏置 时刻的预测位置选择 muzzle 最近者");
+        check(minusChecked > 0 && minusBad == 0,
+              "负偏置：按 c.predict_time + 偏置 时刻的预测位置选择 muzzle 最近者");
+        check(plusFlip && minusFlip, "正/负偏置都出现了选中装甲板与零偏置不同的帧");
+
+        // 慢目标帧不使用时间偏置：零偏置与慢目标偏置（同样旋转 90°）的实例应选同一块。
+        int slowChecked = 0, slowBad = 0, slowDifferent = 0;
+        const int kSlowProbes = 8;
+        for (int probe = 0; probe < kSlowProbes; ++probe) {
+            Target t = tgt4;
+            t.radius = {0.25, 0.25, 0.25, 0.25};
+            t.dz     = {0.0, 0.0, 0.0, 0.0};
+            t.omega  = slowW;
+            // 相位取半步错开，避免最近装甲板正好位于枪线方向上（此时相邻装甲板在
+            // 前后半圈边界上，夹角筛选会把它排除，偏置前后都会只能选中同一块）。
+            t.phase0 = ((double)probe + 0.5) * (2.0 * M_PI / (double)kSlowProbes);
+            const SequencePredictor::Predictor p = makePredictor(t, slowW, true, kNow);
+            spZero.invalidate();
+            spSlowPlus.invalidate();
+            const SequencePredictor::Result r0 = predictWith(spZero, p);
+            const SequencePredictor::Result rb = predictWith(spSlowPlus, p);
+            if (!r0.valid || !rb.valid || r0.fast_target || rb.fast_target) continue;
+            const SequencePredictor::Item& i0 = r0.items.front();
+            const SequencePredictor::Item& ib = rb.items.front();
+            const NearestPlate n0 = nearestPlateAt(t, i0.predict_time,
+                                                   spZero.gimbal()->muzzleWorldOrigin(),
+                                                   true, i0.predict_time, r0.yaw_world_origin);
+            const NearestPlate nb = nearestPlateAt(t, i0.predict_time + slowBias,
+                                                   spSlowPlus.gimbal()->muzzleWorldOrigin(),
+                                                   true, i0.predict_time, r0.yaw_world_origin);
+            if (n0.gap <= gapMin) continue;
+            ++slowChecked;
+            if (ib.target_index != n0.index) {
+                ++slowBad;
+                std::printf("      慢目标 probe=%d：零偏置选中 %d，慢目标偏置实例选中 %d\n",
+                            probe, i0.target_index, ib.target_index);
+            }
+            if (nb.gap > gapMin && nb.index != n0.index) ++slowDifferent;
+        }
+        check(slowChecked > 0 && slowBad == 0,
+              "慢目标帧不使用装甲板选择时间偏置（选中装甲板与零偏置一致）");
+        check(slowDifferent > 0, "慢目标测试覆盖了偏置会改变最近装甲板的相位");
+
+        // 快目标帧不使用时间偏置：高角速度下零偏置与正偏置实例结果一致。
+        Target tf = tgt4;
+        tf.radius = {0.25, 0.25, 0.25, 0.25};
+        tf.dz     = {0.0, 0.0, 0.0, 0.0};
+        tf.omega  = fast_hi + 1.0;
+        tf.phase0 = 0.7;
+        const SequencePredictor::Predictor pf = makePredictor(tf, tf.omega, true, kNow);
+        spZero.invalidate();
+        spPlus.invalidate();
+        const SequencePredictor::Result rf0 = predictWith(spZero, pf);
+        const SequencePredictor::Result rfp = predictWith(spPlus, pf);
+        bool fastSame = rf0.valid && rfp.valid && rf0.fast_target && rfp.fast_target &&
+                        rf0.items.size() == rfp.items.size();
+        if (fastSame) {
+            for (size_t i = 0; i < rf0.items.size(); ++i) {
+                const SequencePredictor::Item& a = rf0.items[i];
+                const SequencePredictor::Item& b = rfp.items[i];
+                if (a.target_index != b.target_index ||
+                    cv::norm(a.predicted_point - b.predicted_point) > 1e-6 ||
+                    std::fabs(a.yaw - b.yaw) > 1e-6 ||
+                    std::fabs(a.pitch - b.pitch) > 1e-6) {
+                    fastSame = false;
+                    break;
+                }
+            }
+        }
+        check(fastSame, "快目标帧不使用装甲板选择时间偏置（零偏置与正偏置结果一致）");
     }
 
     std::printf("\n%s（失败项 %d）\n", g_fail == 0 ? "全部通过" : "存在失败项", g_fail);

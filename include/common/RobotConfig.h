@@ -543,14 +543,20 @@ public:
             double slowAngularVelocityLower;  // 慢目标施密特触发下阈值（rad/s，>=0）
             double slowAngularVelocityUpper;  // 慢目标施密特触发上阈值（rad/s，> lower）
             // ── 快目标（fast_target）施密特触发阈值（rad/s，两者均 > slow_angular_velocity_upper）──
-            // 目标自身角速度 |ω| 高于 upper 判定为 fast_target（整条预测序列改为对
-            // “即将与枪线对齐的那块板”做单点解算，火控数组额外做枪线判定），低于
-            // lower 取消 fast_target，介于两者之间保持上一帧判定（与慢目标同一套
-            // 施密特防抖逻辑，判定同样在 SequencePredictor::predict 内完成）；
-            // 角速度不可用的目标（PowerRune / 基地 label 7/8 / EKF 未就绪）不判定、
-            // 不进入 fast_target 分支。
+            // 目标自身角速度 |ω| 高于 upper 判定为 fast_target（每个精确解算点
+            // 改为瞄准各装甲板位于目标中心到 yaw 轴旋转中心连线上的位置，再按
+            // 各装甲板实际中心瞄准夹角选择装甲板；火控数组额外做匀速旋转枪线
+            // 判定），低于 lower 取消 fast_target，介于两者之间保持上一帧判定
+            // （与慢目标同一套施密特防抖逻辑，判定同样在 SequencePredictor::predict
+            // 内完成）；角速度不可用的目标（PowerRune / 基地 label 7/8 / EKF 未就绪）
+            // 不判定、不进入 fast_target 分支。
             double fastAngularVelocityLower;  // 快目标施密特触发下阈值（rad/s，> slow upper）
             double fastAngularVelocityUpper;  // 快目标施密特触发上阈值（rad/s，> lower）
+            // 装甲板选择时间偏置（秒，可正可负，0 = 不偏移）：仅在本帧为非快目标
+            // 且慢目标锁存为 false 时生效。候选装甲板用于“muzzle 原点到预测瞄准点
+            // 距离最小”判定的位置改为预测函数在 c.predict_time + 本值 时刻给出的
+            // 该装甲板位置；|中心瞄准夹角| ≤ π/2 的筛选仍按 c.predict_time 计算。
+            double plateSelectionTimeBiasS;
         };
         TargetSelectionParams targetSelection;
 
