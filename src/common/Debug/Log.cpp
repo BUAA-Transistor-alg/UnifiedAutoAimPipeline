@@ -301,7 +301,7 @@ Json mcuJson(const tcs::McuReceiveSample& sample) {
                     {"yaw_angle", double(p.yaw_angle)}, {"yaw_omega", p.yaw_omega},
                     {"chassis_imu_yaw", p.chassis_imu_yaw}, {"chassis_imu_omega", p.chassis_imu_omega},
                     {"mark", p.mark}, {"color", p.color}, {"auto_aim_switch", p.auto_aim_switch},
-                    {"yaw_temperature", p.yaw_temperature}, {"fold", p.fold}, {"crc8", p.crc8}}}};
+                    {"yaw_temperature", p.yaw_temperature}, {"crc8", p.crc8}}}};
 }
 
 Json serialize(const d::McuData& data) {

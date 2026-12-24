@@ -275,7 +275,6 @@ void checkMcuInputAssociation(const fs::path& root, Log& log, d::TimePoint now, 
     first.sample.packet.chassis_imu_omega = -0.125f;
     first.sample.packet.bullet_velocity = 25;
     first.sample.packet.mark = 255;
-    first.sample.packet.fold = 1;
     log.recordMcuData(first);
     ExtraInputInfo pose;
     pose.fillCurrentPackZeros(YawMode::SINGLE);
