@@ -160,7 +160,7 @@ common:
         max_iter: 30                # MPC 迭代上限
         integral_gain: 1.0         # yaw 力矩积分补偿比例系数
         smooth_eps: 1e-6           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，很小的正数）
-        imu_mount_flip: true        # IMU 绕 Y 轴旋转 180° 反装，需按新车实际安装方式填写
+        imu_mount_flip: false       # IMU 绕 Y 轴旋转 180° 反装，需按新车实际安装方式填写
         # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams，当前标定默认值）──
         send_pitch_scale: 1.0          # imu_euler_pitch → pitch_target_angle（发送）
         send_pitch_offset: 0.0         # 发送偏移
