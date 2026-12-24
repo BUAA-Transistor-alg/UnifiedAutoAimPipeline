@@ -295,9 +295,9 @@ armor:
   #     低于 lower 退出 fast_target，介于两者保持上一帧判定。角速度不可用的目标
   #     不判定。
   #   装甲板选择时间偏置（plate_selection_time_bias_s，秒，可正可负，0 = 不偏移）：
-  #     仅在本帧为非快目标且慢目标锁存为 false 时生效；候选装甲板用于 muzzle 原点
-  #     距离最小判定的位置取预测函数在 c.predict_time + 本值 时刻的装甲板位置
-  #     （|中心瞄准夹角| ≤ π/2 的筛选仍按 c.predict_time 计算）。
+  #     仅在本帧为非快目标且慢目标锁存为 false 时生效；候选装甲板在
+  #     c.predict_time + 本值 时刻的预测车体中心与装甲板位置，同时用于
+  #     |中心瞄准夹角| ≤ π/2 筛选和 muzzle 原点距离最小判定。
   target_selection:
     stage5_stick_priority_m: 0.5
     slow_angular_velocity_lower: 0.5

@@ -17,9 +17,10 @@
 //      非 fast_target 帧恒 true（不做门控）；
 //   6) 修订：选板必须把**角度容差**算进去——“刚过枪线”（夹角与 ω 同号但 |夹角| 已在
 //      该板容差内）同样可打；测试用掩膜只留两块板并扫描相位构造该局面校验。
-//   7) 装甲板选择时间偏置（非快目标且慢目标锁存为 false）：按 c.predict_time + 偏置
-//      时刻的预测位置取 muzzle 最近者；零偏置与无偏置行为一致，慢目标帧与快目标
-//      帧不使用该偏置。
+//   7) 装甲板选择时间偏置（非快目标且慢目标锁存为 false）：候选池 |中心瞄准夹角|
+//      ≤ π/2 筛选与 muzzle 最近判定均改用 c.predict_time + 偏置 时刻的预测目标
+//      （车体中心与装甲板位置）；零偏置与无偏置行为一致，慢目标帧与快目标帧不使用
+//      该偏置。
 //   另外覆盖：普通四装甲（4 块 90°）、前哨站（3 块 120°）、各板半径不同、**目标平动**
 //   （验证中心平动被计入对齐位置）、大小 yaw 构型（配置 mode = big_small 时才跑该段）、
 //   慢目标帧回归（逐点解算 + |夹角|>π/2 优先排除）。
@@ -602,10 +603,12 @@ int main() {
                                                    true, i0.predict_time, r0.yaw_world_origin);
             const NearestPlate np = nearestPlateAt(t, ip.predict_time + bias,
                                                    spPlus.gimbal()->muzzleWorldOrigin(),
-                                                   true, ip.predict_time, rp.yaw_world_origin);
+                                                   true, ip.predict_time + bias,
+                                                   rp.yaw_world_origin);
             const NearestPlate nm = nearestPlateAt(t, im.predict_time - bias,
                                                    spMinus.gimbal()->muzzleWorldOrigin(),
-                                                   true, im.predict_time, rm.yaw_world_origin);
+                                                   true, im.predict_time - bias,
+                                                   rm.yaw_world_origin);
             if (n0.gap > gapMin) {
                 ++zeroChecked;
                 if (i0.target_index != n0.index) ++zeroBad;
@@ -636,9 +639,9 @@ int main() {
         check(zeroChecked > 0 && zeroBad == 0,
               "偏置 0：仍按 c.predict_time 时刻的 muzzle 最近位置选择装甲板");
         check(plusChecked > 0 && plusBad == 0,
-              "正偏置：按 c.predict_time + 偏置 时刻的预测位置选择 muzzle 最近者");
+              "正偏置：夹角筛选与 muzzle 最近判定均按 c.predict_time + 偏置 时刻的预测目标");
         check(minusChecked > 0 && minusBad == 0,
-              "负偏置：按 c.predict_time + 偏置 时刻的预测位置选择 muzzle 最近者");
+              "负偏置：夹角筛选与 muzzle 最近判定均按 c.predict_time + 偏置 时刻的预测目标");
         check(plusFlip && minusFlip, "正/负偏置都出现了选中装甲板与零偏置不同的帧");
 
         // 慢目标帧不使用时间偏置：零偏置与慢目标偏置（同样旋转 90°）的实例应选同一块。
@@ -649,8 +652,7 @@ int main() {
             t.radius = {0.25, 0.25, 0.25, 0.25};
             t.dz     = {0.0, 0.0, 0.0, 0.0};
             t.omega  = slowW;
-            // 相位取半步错开，避免最近装甲板正好位于枪线方向上（此时相邻装甲板在
-            // 前后半圈边界上，夹角筛选会把它排除，偏置前后都会只能选中同一块）。
+            // 相位取半步错开，避开最近与次近装甲板等距的边界相位（n0.gap 过小会被跳过）。
             t.phase0 = ((double)probe + 0.5) * (2.0 * M_PI / (double)kSlowProbes);
             const SequencePredictor::Predictor p = makePredictor(t, slowW, true, kNow);
             spZero.invalidate();
@@ -665,7 +667,8 @@ int main() {
                                                    true, i0.predict_time, r0.yaw_world_origin);
             const NearestPlate nb = nearestPlateAt(t, i0.predict_time + slowBias,
                                                    spSlowPlus.gimbal()->muzzleWorldOrigin(),
-                                                   true, i0.predict_time, r0.yaw_world_origin);
+                                                   true, i0.predict_time + slowBias,
+                                                   r0.yaw_world_origin);
             if (n0.gap <= gapMin) continue;
             ++slowChecked;
             if (ib.target_index != n0.index) {

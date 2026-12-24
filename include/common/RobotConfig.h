@@ -553,9 +553,9 @@ public:
             double fastAngularVelocityLower;  // 快目标施密特触发下阈值（rad/s，> slow upper）
             double fastAngularVelocityUpper;  // 快目标施密特触发上阈值（rad/s，> lower）
             // 装甲板选择时间偏置（秒，可正可负，0 = 不偏移）：仅在本帧为非快目标
-            // 且慢目标锁存为 false 时生效。候选装甲板用于“muzzle 原点到预测瞄准点
-            // 距离最小”判定的位置改为预测函数在 c.predict_time + 本值 时刻给出的
-            // 该装甲板位置；|中心瞄准夹角| ≤ π/2 的筛选仍按 c.predict_time 计算。
+            // 且慢目标锁存为 false 时生效。候选装甲板的 |中心瞄准夹角| ≤ π/2 筛选与
+            // “muzzle 原点到预测瞄准点距离最小”判定，均改用预测函数在
+            // c.predict_time + 本值 时刻给出的预测目标（车体中心与该装甲板位置）。
             double plateSelectionTimeBiasS;
         };
         TargetSelectionParams targetSelection;

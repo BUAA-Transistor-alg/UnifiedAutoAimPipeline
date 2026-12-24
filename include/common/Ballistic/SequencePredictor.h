@@ -24,9 +24,9 @@
 // 以占位符返回）。
 // 装甲板选择时间偏置（config armor.target_selection.plate_selection_time_bias_s，
 // 可正可负，0 = 不偏移）：仅在本帧为非快目标且慢目标锁存为 false 时，Armor 类
-// 目标的 muzzle 最近判定改用候选装甲板在 c.predict_time + 时间偏置 时刻的预测
-// 位置；|中心瞄准夹角| ≤ π/2 的筛选仍按 c.predict_time 计算。慢目标锁存为 true
-// 或快目标帧不应用该偏置。
+// 目标的候选池 |中心瞄准夹角| ≤ π/2 筛选与 muzzle 最近判定均改用
+// c.predict_time + 时间偏置 时刻的预测目标（车体中心与该装甲板位置）。慢目标
+// 锁存为 true 或快目标帧不应用该偏置。
 // 慢目标判定（施密特触发器）
 // 同样在 predict() 内完成（依据 Predictor::target_omega 及其可用标志
 // omega_valid），不再由 Armor 流水线下发。predict() 维护自身跨帧状态 State
@@ -43,8 +43,9 @@
 //   - 非 fast_target：目标选择优先排除 |中心瞄准夹角| > π/2 的瞄准点（该指标
 //     优先于其它指标，含慢目标粘滞）：先只在剩余瞄准点中按原策略（NEAREST +
 //     慢目标粘滞）选，一个都不剩时才退回全部瞄准点；慢目标锁存为 false 时，
-//     NEAREST 的距离判据使用 装甲板在 c.predict_time + plate_selection_time_bias_s
-//     时刻的预测位置（夹角筛选与慢目标粘滞不受该偏置影响）；
+//     |中心瞄准夹角| 筛选用该装甲板在 c.predict_time + plate_selection_time_bias_s
+//     时刻（配合偏置后时刻的预测车体中心）的夹角，NEAREST 的距离判据也使用同一时刻
+//     的预测装甲板位置（慢目标粘滞不受该偏置影响）；
 //   - fast_target（第二对施密特阈值 armor.target_selection.fast_angular_velocity_
 //     lower/upper，均高于慢目标上阈值；|ω| > upper 置位、< lower 复位、之间保持）：
 //     高速自旋目标的装甲板相位预测误差大，因此不再瞄准“板本身”，而是瞄准**对齐位置**：
@@ -265,10 +266,10 @@ public:
     /// 选出该点实际使用的目标（predictor.masked_indices 中索引对应的瞄准点不参与
     /// 选择），并在来源切换时重置自身跨帧状态 State 与 PowerRune 决策器。
     /// 选择规则按来源区分：Armor 类取离 muzzle 最近者（NEAREST；非快目标且慢目标
-    /// 锁存为 false 时，距离判据使用候选装甲板在 c.predict_time + 配置时间偏置 时刻的
-    /// 预测位置）；PowerRune 交给 PredictedPointSelector（状态机候选 + 粘滞上一次目标，
-    /// 否则取高度最低者），且其“临时丢失”候选会在弹道解算前解除屏蔽
-    /// （见 preUpdateCandidateIndices）。
+    /// 锁存为 false 时，|中心瞄准夹角| ≤ π/2 筛选与距离判据均使用候选装甲板在
+    /// c.predict_time + 配置时间偏置 时刻的预测目标：车体中心与该装甲板位置）；
+    /// PowerRune 交给 PredictedPointSelector（状态机候选 + 粘滞上一次目标，否则取高度
+    /// 最低者），且其“临时丢失”候选会在弹道解算前解除屏蔽（见 preUpdateCandidateIndices）。
     /// 全被屏蔽（屏蔽后无任何瞄准点可选）时自动转为调用 invalidate() 并返回
     /// 无效结果。
     ///
@@ -408,8 +409,9 @@ private:
     double fire_angle_length_;
     double min_rotation_tolerance_angle_;
     // 装甲板选择时间偏置（秒，可正可负；构造时从 RobotConfig armor.target_selection
-    // 读取）：仅在本帧为非快目标且慢目标锁存为 false 时用于 muzzle 最近判定的
-    // 预测位置时刻（c.predict_time + 本值）；0 表示沿用解算结果自带的 predicted_point。
+    // 读取）：仅在本帧为非快目标且慢目标锁存为 false 时用于 |中心瞄准夹角| 筛选与
+    // muzzle 最近判定的预测目标时刻（c.predict_time + 本值）；0 表示按 c.predict_time
+    // 计算夹角并沿用解算结果自带的 predicted_point。
     double plate_selection_time_bias_s_;
 
     // 自身跨帧状态（predict() 内部维护）：当 target_predictor 来源（PredictorSource）

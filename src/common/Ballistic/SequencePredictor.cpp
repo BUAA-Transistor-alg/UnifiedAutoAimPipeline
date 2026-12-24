@@ -24,8 +24,9 @@ int workerGimbalIndex(std::atomic<int>& next) {
 //   - NEAREST：预测点距离当前 muzzle 原点最近。
 //   - 时间偏置 selection_time_bias_s（仅非快目标且慢目标锁存为 false 时由调用方
 //     传入配置值，其余情况传 0）：muzzle 最近判定的候选位置改用预测函数在
-//     c.predict_time + selection_time_bias_s 时刻给出的该装甲板位置；中心瞄准夹角
-//     仍由调用方按 c.predict_time 计算。偏置为 0 时直接使用 c.predicted_point。
+//     c.predict_time + selection_time_bias_s 时刻给出的该装甲板位置；同一偏置下
+//     调用方也据该时刻的预测目标计算 center_aim_angles（候选池 |中心瞄准夹角| ≤ π/2
+//     筛选）。偏置为 0 时直接使用 c.predicted_point，夹角仍按 c.predict_time 计算。
 // （PowerRune 来源不再走本函数：改用 PredictedPointSelector 决策器，见 predictImpl。）
 // predictor.masked_indices 中索引对应的瞄准点（目标）不参与选择。
 // 需求3（角速度可用的 Armor 目标且本帧非 fast_target）：center_aim_angles 非空时
@@ -766,9 +767,10 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
     const bool angle_filter_enabled = armor_omega && !fast_target;
     // 装甲板选择时间偏置：仅非快目标帧且慢目标锁存为 false 时使用配置值；慢目标帧与
     // 快目标帧均不使用（快目标帧不做逐点 muzzle 最近选择，慢目标帧保持自身滞回策略）。
-    // selectTargetResult 内部对候选的 muzzle 距离判据改用
-    // predictor.function(c.predict_time + 本值) 给出的装甲板位置；中心瞄准夹角仍按
-    // c.predict_time 计算。偏置为 0 时不调用预测函数，沿用解算结果自带的 predicted_point。
+    // 偏置生效时，候选池 |中心瞄准夹角| ≤ π/2 筛选（见下方 angles 计算）与
+    // selectTargetResult 内的 muzzle 距离判据均改用 predictor.function(c.predict_time +
+    // 本值) 给出的预测目标（车体中心与该装甲板位置）。偏置为 0 时距离判据沿用解算
+    // 结果自带的 predicted_point，夹角仍按 c.predict_time 计算。
     const double selection_time_bias =
         (!fast_target && !slow_target) ? plate_selection_time_bias_s_ : 0.0;
     std::vector<PredictedBallisticSolver::Result> solved((size_t)U);
@@ -819,10 +821,19 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
             angles.resize(candidates_all[(size_t)u].size());
             for (size_t ci = 0; ci < candidates_all[(size_t)u].size(); ++ci) {
                 const PredictedBallisticSolver::Result& c = candidates_all[(size_t)u][ci];
-                // 与瞄准点同时预测出来的车体中心（同刻预测中心）
-                const PredictedBallisticSolver::PredictorResult pr = predictor.function(c.predict_time);
+                // 偏置生效时，夹角筛选改用偏置后时刻的预测目标（车体中心与该装甲板
+                // 位置）；不偏置时仍用 c.predict_time 与解算结果自带的 predicted_point。
+                const double angle_time = c.predict_time + selection_time_bias;
+                const PredictedBallisticSolver::PredictorResult pr = predictor.function(angle_time);
                 const cv::Vec3f center(pr.first.x, pr.first.y, pr.first.z);
-                angles[ci] = centerAimAngle(center, c.predicted_point, yaw_origin_u);
+                cv::Vec3f aim = c.predicted_point;
+                if (selection_time_bias != 0.0) {
+                    const int j = c.target_index;
+                    CV_Assert(j >= 0 && j < static_cast<int>(pr.second.size()));
+                    const cv::Point3f& p = pr.second[(size_t)j];
+                    aim = cv::Vec3f(p.x, p.y, p.z);
+                }
+                angles[ci] = centerAimAngle(center, aim, yaw_origin_u);
             }
             angles_ptr = &angles;
         }
