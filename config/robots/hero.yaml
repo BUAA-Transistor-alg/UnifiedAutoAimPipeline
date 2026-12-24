@@ -162,18 +162,18 @@ common:
         smooth_eps: 1e-6           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，很小的正数）
         imu_mount_flip: true        # IMU 绕 Y 轴旋转 180° 反装，需按新车实际安装方式填写
         # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams，当前标定默认值）──
-        send_pitch_scale: -19.555727    # imu_euler_pitch → pitch_target_angle（发送）
-        send_pitch_offset: 11.279951    # 发送偏移
-        recv_pitch_scale: -1.141029     # mcu_pitch_angle → imu_euler_pitch（接收）
-        recv_pitch_offset: 0.729111   # 接收偏移
+        send_pitch_scale: 1.0          # imu_euler_pitch → pitch_target_angle（发送）
+        send_pitch_offset: 0.0         # 发送偏移
+        recv_pitch_scale: 1.0          # mcu_pitch_angle → imu_euler_pitch（接收）
+        recv_pitch_offset: 0.0         # 接收偏移
         # MCU yaw_angle 缩放后，可将单圈值解卷绕为连续多圈值
         yaw_scale: 1.0
         yaw_unwrap_enabled: false
         # 线性映射后的 pitch 输出限幅，需按新车电控指令范围填写
         pitch_limit:
-          enabled: false
-          min: -1.1
-          max: 0.0
+          enabled: true
+          min: -0.2
+          max: 0.75
 
   # ── 云台解算参数 ──
   # 注：弹速不在此段，见文件末尾顶层 mcu_telemetry 段（初始值 + 更新开关）。
@@ -184,8 +184,8 @@ common:
     distance_threshold: 0.05     # 弹道最近点距离阈值（米），最短距离超过则解算失效
     distance_iterate_threshold: 0.01  # 迭代触发阈值（米）：首轮最近距离大于该值则触发 yaw-pitch 迭代优化；最终距离小于 distance_threshold 才算成功
     stop_z: -3.0                 # 弹道计算截止高度（world 系，米），弹丸低于该高度即停止积分
-    pitch_min: -0.5236 # -30°             # pitch 搜索下界（弧度）
-    pitch_max: 0.7854 # 45°               # pitch 搜索上界（弧度）
+    pitch_min: -0.2                      # pitch 搜索下界（弧度）
+    pitch_max: 0.75                      # pitch 搜索上界（弧度）
     pitch_search_step: 0.01745 # 1°      # pitch 粗搜索步长（弧度）
 
   # ── 预测弹道解算参数 ──
