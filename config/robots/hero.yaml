@@ -162,10 +162,10 @@ common:
         smooth_eps: 1e-6           # 位置跟踪误差平滑绝对值常数 a（代价 = Q*sqrt(err²+a)，很小的正数）
         imu_mount_flip: false       # IMU 绕 Y 轴旋转 180° 反装，需按新车实际安装方式填写
         # ── MCU 数据线性映射标定参数（McuDataPreprocessor::LinearParams，当前标定默认值）──
-        send_pitch_scale: 1.0          # imu_euler_pitch → pitch_target_angle（发送）
-        send_pitch_offset: 0.0         # 发送偏移
-        recv_pitch_scale: 1.0          # mcu_pitch_angle → imu_euler_pitch（接收）
-        recv_pitch_offset: 0.0         # 接收偏移
+        send_pitch_scale: 0.974999          # imu_euler_pitch → pitch_target_angle（发送）
+        send_pitch_offset: 0.087374         # 发送偏移
+        recv_pitch_scale: 1.006874          # mcu_pitch_angle → imu_euler_pitch（接收）
+        recv_pitch_offset: -0.0465625         # 接收偏移
         # MCU yaw_angle 缩放后，可将单圈值解卷绕为连续多圈值
         yaw_scale: 1.0
         yaw_unwrap_enabled: false
