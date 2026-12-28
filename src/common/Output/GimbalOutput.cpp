@@ -1,5 +1,6 @@
 // GimbalOutput.cpp — 云台控制输出模式实现
 #include "common/Output/GimbalOutput.h"
+#include "common/Output/PitchOnly.h"
 #include "common/Ballistic/SequencePredictor.h"
 #include "common/RobotConfig.h"
 
@@ -26,8 +27,10 @@ std::vector<T> truncateKeepLast(const std::vector<T>& seq, int skip, const T& fa
 
 }  // namespace
 
-GimbalOutput::GimbalOutput(tcs::RobotController& rc)
+GimbalOutput::GimbalOutput(tcs::RobotController& rc, bool camera_input)
     : rc_(rc),
+      fixed_yaw_(RobotConfig::instance().common.singleYawRobotController().fixedYaw),
+      camera_input_(camera_input),
       yaw_torque_only_mode_(
           RobotConfig::instance().common.singleYawRobotController().yawTorqueOnlyMode),
       pitch_seq_lead_(RobotConfig::instance().common.predictSequence.pitchSeqLead),
@@ -41,6 +44,14 @@ GimbalOutput::GimbalOutput(tcs::RobotController& rc)
                            * RobotConfig::instance().common.predictSequence.interpolationRefine
                        + 1
                        + RobotConfig::instance().common.predictSequence.exactLeadPoints) {}
+
+GimbalOutput::~GimbalOutput() {
+    if (!fixed_yaw_) return;
+    // 关闭云台输出时清空尚未消费的 pitch 序列，避免后台线程继续发送旧目标。
+    const auto st = rc_.getState();
+    rc_.set(false, true, std::vector<double>{st.strict.imu_euler_yaw},
+            std::vector<double>{st.strict.pitch_angle}, std::vector<bool>{false}, false);
+}
 
 bool GimbalOutput::computeFire(double ref, double pred, double threshold) {
     // 角度差先解缠绕到 (-π, π]
@@ -61,6 +72,34 @@ void GimbalOutput::update(const PipelineResult& result, tcs::RobotController*,
     // ── 取当帧预测（main 弹道线程经 SequencePredictor::predict 写入 ctx：
     //    含预测云台控制序列 + 瞄准点 + yaw 系原点）──
     const SequencePredictor::Result& seq = ctx.predict_result;
+
+    if (fixed_yaw_) {
+        const bool armor = result.predictor.source.kind == SequencePredictor::PredictorSource::Kind::ARMOR;
+        const bool permit = camera_input_ && armor && result.armor.target_valid &&
+                            !result.armor.fire_forbidden && st.mcu.auto_aim_switch == 1;
+        const auto cmd = pitch_only::makeCommand(seq, RobotConfig::instance().common.predictSequence,
+                                                camera_input_ && st.mcu.valid && st.imu.valid,
+                                                st.strict.imu_euler_yaw, st.strict.pitch_angle, permit);
+        last_ = {};
+        last_.auto_aim_enable = cmd.enabled;
+        last_.yaw_seq = cmd.yaw;
+        last_.pitch_seq = cmd.pitch;
+        last_.fire_seq = cmd.fire;
+        if (cmd.enabled) {
+            last_.fire_threshold = cmd.threshold;
+            ctx.fire_gate_front = {true, cmd.horizontal_ok, cmd.front, result.armor.fire_forbidden};
+            last_.predicted_point = seq.items[pitch_seq_lead_].predicted_point;
+            last_.predict_time = seq.items[pitch_seq_lead_].predict_time;
+        }
+        ctx.fire_out = cmd.fire;
+        if (result.extra_info.diagnostic_frame_id && ctx.diagnostic_plan_id) {
+            rc_.set(cmd.enabled, true, cmd.yaw, cmd.pitch, cmd.fire, false,
+                    result.extra_info.diagnostic_frame_id, ctx.diagnostic_plan_id);
+        } else {
+            rc_.set(cmd.enabled, true, cmd.yaw, cmd.pitch, cmd.fire, false);
+        }
+        return;
+    }
 
     if (seq.valid && !seq.items.empty()) {
         // ── fire 序列：ref/pred 每一对按当前方法计算 ──

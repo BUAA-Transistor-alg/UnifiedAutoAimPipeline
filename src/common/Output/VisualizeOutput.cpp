@@ -102,9 +102,10 @@ void drawCamYAxisCrosshair(cv::Mat& img, const cv::Vec3f& world_pt,
 // req_tree 为独立复现需要的云台位姿的树（底盘沿用当前，yaw/pitch 用解算原始关节角）。
 void drawGimbalYAxisOverlays(cv::Mat& img, const SequencePredictor::Result& seq,
                              const RobotTfTree& cur_tree, RobotTfTree& req_tree,
-                             const CameraProjection& proj, const OutputContext& ctx) {
+                             const CameraProjection& proj, const OutputContext& ctx,
+                             size_t index, bool fixed) {
     if (seq.items.empty()) return;
-    const SequencePredictor::Item& item = seq.items.front();
+    const SequencePredictor::Item& item = seq.items.at(index);
 
     // 当前位姿：cam 系 (0,1,0) → world → 投影（往返恒为 (0,1,0) → 图像中心）
     const cv::Vec3f cur_world = cur_tree.transformPoint(RobotTfTree::CAMERA, RobotTfTree::WORLD,
@@ -134,7 +135,7 @@ void drawGimbalYAxisOverlays(cv::Mat& img, const SequencePredictor::Result& seq,
                 req_tree.setPitch(item.gimbal_pitch);
             }
         } else {
-            req_tree.setYaw(item.gimbal_yaw);
+            req_tree.setYaw(fixed ? st.yaw : item.gimbal_yaw);
             req_tree.setPitch(item.gimbal_pitch);
         }
     }
@@ -183,16 +184,20 @@ void VisualizeOutput::update(const PipelineResult& result, tcs::RobotController*
     else
         renderPowerRune(result, rc);
 
-    // 预测瞄准点：取自当帧预测结果瞄准点序列的第一个值（两种模式统一绘制；
-    // 无有效瞄准点时不画）。display_ 由可视化线程写入、主线程读取，加锁保护。
+    const bool fixed = ctx.yaw_mode == YawMode::SINGLE &&
+                       RobotConfig::instance().common.singleYawRobotController().fixedYaw;
+    // 固定 yaw 时显示本次 pitch 下发的首个预测点，保留实际水平朝向。
+    const size_t index = fixed ? RobotConfig::instance().common.predictSequence.pitchSeqLead : 0;
     std::lock_guard<std::mutex> lock(display_mtx_);
     display_ = render_buf_;
     if (!display_.empty()) {
-        if (seq.valid) {
-            if (common_options_.aim) drawAimPointOverlay(display_, seq.first_point, seq.first_predict_time,
+        if (seq.valid && index < seq.items.size()) {
+            const auto& point = seq.items[index];
+            if (common_options_.aim) drawAimPointOverlay(display_, point.predicted_point, point.predict_time,
                                 tree_, *camera_proj_);
             // 与瞄准点对应的云台位姿下 cam 系 (0,1,0) 点投影（紫）/ 当前位姿（绿）
-            if (common_options_.gimbal) drawGimbalYAxisOverlays(display_, seq, tree_, required_pose_tree_, *camera_proj_, ctx);
+            if (common_options_.gimbal) drawGimbalYAxisOverlays(display_, seq, tree_,
+                required_pose_tree_, *camera_proj_, ctx, index, fixed);
         }
     }
 }
@@ -231,8 +236,11 @@ void VisualizeOutput::renderArmor(const PipelineResult& result, tcs::RobotContro
     vis.xy.chassis_position = cv::Vec3f((float)result.extra_info.chassis_x,
                                         (float)result.extra_info.chassis_y,
                                         (float)result.extra_info.chassis_z);
-    vis.xy.aim_valid = seq.valid;
-    vis.xy.aim_point = seq.first_point;
+    const auto& cfg = RobotConfig::instance().common;
+    const size_t index = ctx.yaw_mode == YawMode::SINGLE && cfg.singleYawRobotController().fixedYaw
+                       ? cfg.predictSequence.pitchSeqLead : 0;
+    vis.xy.aim_valid = seq.valid && index < seq.items.size();
+    if (vis.xy.aim_valid) vis.xy.aim_point = seq.items[index].predicted_point;
 
     vis.robot_state = rc ? rc->getState() : tcs::RobotController::State{};
 

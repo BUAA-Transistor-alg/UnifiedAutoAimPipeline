@@ -187,6 +187,7 @@ public:
 
     // 单个序列返回点（云台控制值 + 瞄准点；实际计算点或插值/外推/复制生成）
     struct Item {
+        bool fixed_yaw_front = false;  // 固定 yaw 模式中本点选中的真实装甲板是否朝向相机
         bool   success = false;
         cv::Vec3f predicted_point;          // 瞄准点（world 系）
         double predict_time = 0.0;          // 预测时间 = 额外预测时间 + 飞行时间（秒）

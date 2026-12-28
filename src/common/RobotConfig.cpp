@@ -236,8 +236,11 @@ void parseSingleYawBranch(const YAML::Node& node, RobotConfig::BigSmallYawParams
         throw std::runtime_error("RobotConfig: 缺少 '" + S + ".robot_controller' 配置段");
     const std::string R = S + ".robot_controller";
     auto& k = out.robotController;
+    k.fixedYaw = rc["fixed_yaw"] ? requireScalar<bool>(rc, "fixed_yaw", R) : false;
     k.sequenceMode        = requireScalar<bool>(rc, "sequence_mode", R);
     k.yawTorqueOnlyMode   = requireScalar<bool>(rc, "yaw_torque_only_mode", R);
+    if (k.fixedYaw && (!k.sequenceMode || !k.yawTorqueOnlyMode))
+        throw std::runtime_error(R + ".fixed_yaw 要求 sequence_mode 和 yaw_torque_only_mode 同时开启");
     k.dtControl           = requireScalar<double>(rc, "dt_control", R);
     k.mpcPredN            = requireScalar<int>(rc, "mpc_pred_n", R);
     k.J                   = requireScalar<double>(rc, "J", R);
@@ -882,6 +885,11 @@ RobotConfig RobotConfig::load(const std::string& yamlPath) {
     }
     if (cfg.common.predictSequence.fireSeqLead < 0) {
         throw std::runtime_error("RobotConfig: common.predict_sequence.fire_seq_lead 必须 >= 0");
+    }
+    if (cfg.common.bigSmallYaw.mode == YawMode::SINGLE && cfg.common.singleYawRobotController().fixedYaw &&
+        (cfg.common.predictSequence.interpolationRefine != 1 ||
+         cfg.common.predictSequence.fireSeqLead >= total_points)) {
+        throw std::runtime_error("fixed_yaw 要求 interpolation_refine=1 且 fire_seq_lead 小于序列长度");
     }
     if (cfg.common.predictSequence.aimStickRatio < 0.0) {
         throw std::runtime_error("RobotConfig: common.predict_sequence.aim_stick_ratio 必须 >= 0");

@@ -2,6 +2,7 @@
 // 中低速 Armor 使用联合 Newton 与同板跨时间点热启动；其余来源保留当前解算路径。
 // 三条来源共用的序列组装步骤会在插值前统一展开 yaw，保证 ±π 两侧的近邻角连续。
 #include "common/Ballistic/SequencePredictor.h"
+#include "common/Ballistic/FixedYaw.h"
 
 #include "common/TransformTree/TfTreeSync.h"
 
@@ -504,8 +505,11 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
     // 锁存复位，本帧不进入 fast_target 分支（行为与改造前一致）。
     const bool armor_omega =
         (predictor.source.kind == PredictorSource::Kind::ARMOR) && predictor.omega_valid;
+    const bool fixed_armor = !in.big_small && predictor.source.kind == PredictorSource::Kind::ARMOR
+                            && RobotConfig::instance().common.singleYawRobotController().fixedYaw;
     bool fast_target = false;
-    if (armor_omega) {
+    // 操作手控制 yaw 时，无论目标转速如何都保留真实装甲板轨迹。
+    if (armor_omega && !fixed_armor) {
         const double omega_abs = std::fabs(predictor.target_omega);
         if (omega_abs > fast_w_upper_) state_.fast_latch = true;       // 越过上阈值：进入快目标
         else if (omega_abs < fast_w_lower_) state_.fast_latch = false; // 跌破下阈值：退出快目标
@@ -599,7 +603,7 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
     // 滞回量 = aim_stick_ratio_ × (t=0 全部瞄准点到预测车体中心的平均距离；忽略
     // mask、用全部点，以预测函数直接给出的车体中心为基准——不再由全部瞄准点的
     // 均值位置推算中心，仅作该目标瞄准点分布的几何尺度估计)。
-    const bool aim_stick_enabled = slow_target && aim_stick_ratio_ > 0.0;
+    const bool aim_stick_enabled = !fixed_armor && slow_target && aim_stick_ratio_ > 0.0;
     double aim_stick_delta = 0.0;
     if (aim_stick_enabled) {
         const PredictedBallisticSolver::PredictorResult now = predictor.function(0.0);
@@ -772,8 +776,9 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
     // 本值) 给出的预测目标（车体中心与该装甲板位置）。偏置为 0 时距离判据沿用解算
     // 结果自带的 predicted_point，夹角仍按 c.predict_time 计算。
     const double selection_time_bias =
-        (!fast_target && !slow_target) ? plate_selection_time_bias_s_ : 0.0;
+        (!fixed_armor && !fast_target && !slow_target) ? plate_selection_time_bias_s_ : 0.0;
     std::vector<PredictedBallisticSolver::Result> solved((size_t)U);
+    std::vector<bool> fixed_front(fixed_armor ? U : 0, false);
     int sticky_index = aim_stick_enabled ? state_.last_first_target_index : -1;
     if (fast_target) {
         for (int u = 0; u < U; ++u) solved[(size_t)u] = fast_solved[(size_t)u];
@@ -837,6 +842,16 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
             }
             angles_ptr = &angles;
         }
+        if (fixed_armor) {
+            const auto& candidates = candidates_all[(size_t)u];
+            const int best = fixed_yaw::closest(candidates, angles_ptr, in.info.single.yaw_pos,
+                                               yaw_bias_);
+            if (best >= 0) {
+                solved[u] = candidates[best];
+                fixed_front[u] = !angles_ptr || std::abs(angles[best]) <= M_PI / 2;
+            }
+            continue;
+        }
         solved[(size_t)u] = selectTargetResult(
             candidates_all[(size_t)u], muzzle_origin_u, predictor,
             aim_stick_enabled ? sticky_index : -1,
@@ -884,6 +899,7 @@ SequencePredictor::Result SequencePredictor::predictImpl(const InputSnapshot& in
     };
     for (int u = 0; u < U; ++u) {
         Item item = makeActual(solved[(size_t)u]);
+        if (fixed_armor) item.fixed_yaw_front = fixed_front[u];
         if (u > 0) {
             // 先展开精确点的 yaw 再插值，避免 +pi / -pi 两侧的近邻角被连成整圈跳变。
             // 全部来源（中低速 Armor 的 Newton、fast_target 高速 Armor、PowerRune）统一处理：

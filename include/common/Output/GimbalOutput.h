@@ -20,7 +20,8 @@
 
 class GimbalOutput : public IOutputMode {
 public:
-    explicit GimbalOutput(tcs::RobotController& rc);
+    explicit GimbalOutput(tcs::RobotController& rc, bool camera_input = false);
+    ~GimbalOutput() override;
 
     /// @param rc 参数为 nullptr（本模式构造时已持有 tcs::RobotController 引用）
     /// @param ctx 输出上下文（读取本帧预测结果，回写本帧 fire 序列等，
@@ -51,6 +52,8 @@ private:
     tcs::RobotController& rc_;
 
     // ── 配置（构造时从 RobotConfig common 读取）──
+    bool   fixed_yaw_;
+    bool   camera_input_;
     bool   yaw_torque_only_mode_;
     int    pitch_seq_lead_;
     int    fire_seq_lead_;

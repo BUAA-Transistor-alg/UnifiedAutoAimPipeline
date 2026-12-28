@@ -227,6 +227,22 @@ target_link_libraries(diagnostic_log_test PRIVATE Threads::Threads ${YAMLCPP_LIB
 add_executable(control_stamp_test EXCLUDE_FROM_ALL test/control_stamp_test.cpp)
 target_link_libraries(control_stamp_test PRIVATE tcs::robot_comm_c Threads::Threads)
 
+# 固定 yaw 模式测试，直接使用真实 MPC 求解器，无需连接串口。
+add_executable(hero_pitch_test EXCLUDE_FROM_ALL test/hero_pitch_test.cpp
+    src/common/RobotConfig.cpp src/common/PathResolver.cpp
+    src/common/BigSmallYaw/RobotStateForBigSmallYaw.cpp
+    src/common/RollGimbal/RobotStateForRollGimbal.cpp
+    src/common/TaskPool.cpp src/common/SelfMotionState.cpp
+    src/common/TransformTree/CoordinateTransform.cpp src/common/TransformTree/TransformNode.cpp
+    src/common/TransformTree/TransformTreeManager.cpp src/common/TransformTree/RobotTfTree.cpp
+    src/common/Ballistic/SequencePredictor.cpp src/common/Ballistic/GimbalSolver.cpp
+    src/common/Ballistic/BallisticSolver.cpp src/common/Ballistic/Rk4BallisticIntegrator.cpp
+    src/common/Ballistic/PredictedBallisticSolver.cpp src/common/Ballistic/NewtonPredictedBallisticSolver.cpp
+    src/PowerRune/PredictedPointSelector.cpp)
+target_include_directories(hero_pitch_test PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+target_link_libraries(hero_pitch_test PRIVATE tcs::robot_comm_c tcbs gimbal_control
+    Threads::Threads ${YAMLCPP_LIBRARIES} ${OpenCV_LIBS})
+
 # ── ROLL_GIMBAL 构型离线测试（EXCLUDE_FROM_ALL；geometry/output 用例需要
 #    config/selector.yaml 指向 Sentry2 等 roll_gimbal 机器配置）──
 add_executable(roll_gimbal_kinematics_test EXCLUDE_FROM_ALL

@@ -898,8 +898,8 @@ int main(int argc, char** argv) {
         const auto& rp = cfg.common.singleYawRobotController();
         robot_controller = std::make_unique<tcs::RobotController>(
             rp.dtControl, rp.mpcPredN, rp.J, rp.tauC, rp.b, rp.tauD,
-            rp.maxTorque, rp.maxTorqueRate, rp.Q, rp.R, rp.Rd, rp.maxIter,
-            rp.integralGain,
+            rp.outputTorqueLimit(), rp.maxTorqueRate, rp.Q, rp.R, rp.Rd, rp.maxIter,
+            rp.fixedYaw ? 0.0 : rp.integralGain,
             /*mpc_loop_period=*/rp.dtControl,   // MPC 后台循环周期与 dt_control 相同
             tcs::McuDataPreprocessor::LinearParams{
                 rp.sendPitchScale, rp.sendPitchOffset,
@@ -912,6 +912,12 @@ int main(int argc, char** argv) {
             /*imu_mount_flip=*/rp.imuMountFlip,
             tcs::McuDataPreprocessor::PitchLimitParams{
                 rp.pitchLimitEnabled, rp.pitchLimitMin, rp.pitchLimitMax});
+        if (rp.fixedYaw) {
+            // 开启相机但未开启云台输出时也要明确禁止位置控制和发射。
+            robot_controller->set(false, true, std::vector<double>{0.0},
+                                  std::vector<double>{0.0}, std::vector<bool>{false}, false);
+            std::cout << "[hero] Manual yaw, pitch control, yaw torque = 0." << std::endl;
+        }
         Log::instance().recordControlData(*robot_controller);
         Log::instance().recordMcuData(*robot_controller);
         Log::instance().recordImuData(*robot_controller);
@@ -1195,7 +1201,7 @@ int main(int argc, char** argv) {
             } else if (yaw_mode == YawMode::BIG_SMALL) {
                 gimbal = std::make_shared<bsy::GimbalOutputForBigSmallYaw>(*bsy_adapter);
             } else {
-                gimbal = std::make_shared<GimbalOutput>(*robot_controller);
+                gimbal = std::make_shared<GimbalOutput>(*robot_controller, opt.input == InputKind::CAMERA);
             }
             std::lock_guard<std::mutex> lock(output_mtx);
             output_modes.push_back(gimbal);
@@ -1280,7 +1286,7 @@ int main(int argc, char** argv) {
                 } else if (yaw_mode == YawMode::BIG_SMALL) {
                     gimbal = std::make_shared<bsy::GimbalOutputForBigSmallYaw>(*bsy_adapter);
                 } else {
-                    gimbal = std::make_shared<GimbalOutput>(*robot_controller);
+                    gimbal = std::make_shared<GimbalOutput>(*robot_controller, opt.input == InputKind::CAMERA);
                 }
                 std::lock_guard<std::mutex> lock(output_mtx);
                 output_modes.push_back(gimbal);

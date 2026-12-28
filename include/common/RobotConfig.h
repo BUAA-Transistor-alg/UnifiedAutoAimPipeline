@@ -134,6 +134,8 @@ public:
 
     // tcs::RobotController（TorqueController 子模组）构造参数
     struct RobotControllerParams {
+        bool   fixedYaw = false; // 操作手控制 yaw，视觉仅控制 pitch
+        double outputTorqueLimit() const { return fixedYaw ? 0.0 : maxTorque; }
         bool   sequenceMode;     // 序列输入模式
         bool   yawTorqueOnlyMode; // 仅力矩控制模式（yaw_torque_only_mode 开关）：
                                   // true 时 MCU 仅接收 yaw 力矩控制（不再发送角度/速度目标），
